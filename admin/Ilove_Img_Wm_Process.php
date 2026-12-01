@@ -380,7 +380,9 @@ class Ilove_Img_Wm_Process {
         $params = array(
             'type'                          => 'image',
             'width_percent'                 => $this->get_int_option( $options, 'iloveimg_field_scale', 33, 1, 100 ),
-            'transparency'                  => $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 ),
+            // Opacity is intentionally NOT sent here: the API ignores element-level
+            // opacity/transparency on type=image elements, so it is baked into the overlay
+            // pixels by apply_opacity() before upload instead.
             'rotation'                      => $this->get_int_option( $options, 'iloveimg_field_rotation', 0, 0, 359 ),
             'gravity'                       => $this->get_gravity( $options ),
             'mosaic'                        => ! empty( $options['iloveimg_field_mosaic'] ),
@@ -405,7 +407,19 @@ class Ilove_Img_Wm_Process {
 
             // REQ-2: Upload as bytes when the URL resolves to a local file (fixes *.local).
             $local_path = $this->resolve_source_path( $image_url );
-            if ( $this->is_valid_source_file( $local_path ) ) {
+            $is_local   = $this->is_valid_source_file( $local_path );
+            $opacity    = $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 );
+
+            // Bake the opacity into a temp PNG; null means "upload the original unchanged".
+            $dimmed_png = 100 > $opacity ? $this->build_dimmed_overlay( $is_local ? $local_path : $image_url, $is_local, $opacity ) : null;
+
+            if ( null !== $dimmed_png ) {
+                try {
+                    $watermark = $my_task->addFile( $dimmed_png );
+                } finally {
+                    wp_delete_file( $dimmed_png ); // Clean up temp PNG even if addFile() throws.
+                }
+            } elseif ( $is_local ) {
                 $watermark = $my_task->addFile( $local_path );
             } else {
                 $watermark = $my_task->addFileFromUrl( $image_url );
@@ -538,20 +552,113 @@ class Ilove_Img_Wm_Process {
             imagestring( $img, $gd_font, $baseline_x, $baseline_y, $text, $ink );
         }
 
-        // Write to a temp file with a .png suffix.
-        $tmp_dir  = get_temp_dir();
-        $tmp_base = wp_tempnam( 'iloveimg-wm', $tmp_dir );
+        $this->apply_opacity( $img, $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 ) );
+
+        return $this->write_temp_png( $img );
+    }
+
+    /**
+     * Write a GD image to a temp .png file, destroy the GD resource, and return the path.
+     *
+     * @param \GdImage $img The GD image to persist (destroyed by this method).
+     *
+     * @throws \RuntimeException When the PNG cannot be written.
+     *
+     * @return string Absolute path to the temp PNG; the caller must delete it.
+     *
+     * @since 3.0.0
+     */
+    private function write_temp_png( $img ): string {
+        $tmp_base = wp_tempnam( 'iloveimg-wm', get_temp_dir() );
         $png_path = $tmp_base . '.png';
 
         // wp_tempnam creates a placeholder at $tmp_base; clean it up and write PNG at the .png path.
         wp_delete_file( $tmp_base );
-        if ( false === imagepng( $img, $png_path ) ) {
-            imagedestroy( $img );
-            throw new \RuntimeException( esc_html__( 'Could not write the temporary watermark image.', 'iloveimg-watermark' ) );
-        }
+        $written = imagepng( $img, $png_path );
         imagedestroy( $img );
 
+        if ( false === $written ) {
+            throw new \RuntimeException( esc_html__( 'Could not write the temporary watermark image.', 'iloveimg-watermark' ) );
+        }
+
         return $png_path;
+    }
+
+    /**
+     * Bake an opacity percentage into a GD image's alpha channel.
+     *
+     * GD alpha runs 0 (opaque) to 127 (transparent). Already-transparent pixels stay
+     * fully transparent because the colorize filter clamps at 127.
+     *
+     * @param \GdImage $img             The true-colour GD image, modified in place.
+     * @param int      $opacity_percent Opacity from 1 (almost invisible) to 100 (unchanged).
+     *
+     * @return void
+     *
+     * @since 3.0.0
+     */
+    private function apply_opacity( $img, int $opacity_percent ): void {
+        if ( 100 <= $opacity_percent ) {
+            return;
+        }
+
+        imagealphablending( $img, false );
+        imagesavealpha( $img, true );
+        imagefilter( $img, IMG_FILTER_COLORIZE, 0, 0, 0, (int) round( ( 100 - $opacity_percent ) / 100 * 127 ) );
+    }
+
+    /**
+     * Re-encode an overlay image as a PNG with the configured opacity baked in.
+     *
+     * @param string $source     Local filesystem path, or public URL when $is_local is false.
+     * @param bool   $is_local   Whether $source is a local path.
+     * @param int    $opacity    Opacity from 1 to 99.
+     *
+     * @return string|null Temp PNG path (caller deletes it), or null when the overlay could
+     *                     not be fetched or decoded, so the caller uploads the original.
+     *
+     * @since 3.0.0
+     */
+    private function build_dimmed_overlay( string $source, bool $is_local, int $opacity ): ?string {
+        if ( ! function_exists( 'imagecreatefromstring' ) ) {
+            return null;
+        }
+
+        if ( $is_local ) {
+            $bytes = file_get_contents( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local uploads file.
+        } else {
+            $response = wp_remote_get( $source, array( 'timeout' => 15 ) );
+            $bytes    = is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response )
+                ? false
+                : wp_remote_retrieve_body( $response );
+        }
+
+        if ( ! is_string( $bytes ) || '' === $bytes ) {
+            return null;
+        }
+
+        $src = imagecreatefromstring( $bytes );
+        if ( false === $src ) {
+            return null;
+        }
+
+        // Copy onto a true-colour canvas so palette/GIF sources support the alpha filter.
+        $w   = imagesx( $src );
+        $h   = imagesy( $src );
+        $img = imagecreatetruecolor( $w, $h );
+        imagealphablending( $img, false );
+        imagesavealpha( $img, true );
+        imagefill( $img, 0, 0, imagecolorallocatealpha( $img, 0, 0, 0, 127 ) );
+        imagecopy( $img, $src, 0, 0, 0, 0, $w, $h );
+        imagedestroy( $src );
+
+        $this->apply_opacity( $img, $opacity );
+
+        try {
+            return $this->write_temp_png( $img );
+        } catch ( \RuntimeException $e ) {
+            return null;
+        }
     }
 
     /**

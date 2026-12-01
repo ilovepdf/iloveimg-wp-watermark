@@ -122,7 +122,7 @@ function ilove_img_wm_activate() {
 					'iloveimg_field_text_color'  => '#000000',
 					'iloveimg_field_text'        => 'Sample',
 					'iloveimg_field_scale'       => 33,
-					'iloveimg_field_opacity'     => 1,
+					'iloveimg_field_opacity'     => 100,
 					'iloveimg_field_rotation'    => 0,
 					'iloveimg_field_position'    => 1,
 					'iloveimg_field_sizes'       => $iloveimg_thumbnails,
