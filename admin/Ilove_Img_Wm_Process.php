@@ -3,6 +3,7 @@ namespace Ilove_Img_Wm;
 
 use Iloveimg\WatermarkImageTask;
 use Iloveimg\Exceptions\ExtendedException;
+use Iloveimg\Exceptions\UploadException;
 
 /**
  * Class for handling image watermark and processing using the iLoveIMG API.
@@ -50,14 +51,28 @@ class Ilove_Img_Wm_Process {
     private bool $lock_held = false;
 
     /**
+     * Overlay builder (GD), created on first use.
+     *
+     * @var Ilove_Img_Wm_Overlay|null $overlay
+     *
+     * @since 3.0.0
+     * @access private
+     */
+    private ?Ilove_Img_Wm_Overlay $overlay = null;
+
+    /**
      * Gravity values accepted by the iLoveIMG API, indexed by the position stored in the settings.
+     *
+     * Only the values the API documents are used: it has no `CenterWest`/`CenterEast` (the SDK
+     * accepts them, but the API falls back to top-left), so the middle-left and middle-right
+     * positions map to `West` and `East`.
      *
      * @var string[] $gravity_map The gravity value for each of the nine selectable positions.
      *
      * @since 3.0.0
      * @access private
      */
-    private static $gravity_map = array( 'NorthWest', 'North', 'NorthEast', 'CenterWest', 'Center', 'CenterEast', 'SouthWest', 'South', 'SouthEast' );
+    private static $gravity_map = array( 'NorthWest', 'North', 'NorthEast', 'West', 'Center', 'East', 'SouthWest', 'South', 'SouthEast' );
 
     /**
      * Apply watermark to an image in various sizes.
@@ -190,7 +205,7 @@ class Ilove_Img_Wm_Process {
                         $file    = $my_task->addFile( $path_file );
 
                         if ( isset( $_wm_options['iloveimg_field_type'] ) ) {
-                            $element = $my_task->addElement( $this->get_element_params( $_wm_options, $my_task ) ); // @phpstan-ignore-line
+                            $element = $my_task->addElement( $this->get_element_params( $_wm_options, $my_task, $this->get_image_width( $path_file ) ) ); // @phpstan-ignore-line
                         }
 
                         $execute_task = $my_task->execute();
@@ -328,6 +343,46 @@ class Ilove_Img_Wm_Process {
     }
 
     /**
+     * Resolve the saved watermark image URL to a file in the uploads folder.
+     *
+     * The URL is typed or picked in the settings, so it can differ from the uploads URL in ways
+     * that don't change the file: http vs https, a query string, percent-encoding, or a size
+     * variant (-300x200). When no file is found the caller would have to hand the URL to the
+     * iLoveIMG API, which cannot reach a private site (e.g. *.local), so try hard to find it.
+     *
+     * @param string $image_url The saved watermark image URL.
+     *
+     * @return string The absolute filesystem path, or an empty string when no local file matches.
+     *
+     * @since 3.0.0
+     */
+    private function resolve_overlay_path( string $image_url ): string {
+
+        // 1. Exact match, as for attachments.
+        $path = $this->resolve_source_path( $image_url );
+        if ( $this->is_valid_source_file( $path ) ) {
+            return $path;
+        }
+
+        // 2. Same URL ignoring scheme, query string, fragment and percent-encoding.
+        $uploads = wp_upload_dir();
+        $url     = rawurldecode( (string) strtok( (string) preg_replace( '#^https?:#i', '', $image_url ), '?#' ) );
+        $baseurl = (string) preg_replace( '#^https?:#i', '', $uploads['baseurl'] );
+        if ( 0 === strpos( $url, $baseurl ) ) {
+            $path = $uploads['basedir'] . substr( $url, strlen( $baseurl ) );
+            if ( $this->is_valid_source_file( $path ) ) {
+                return $path;
+            }
+        }
+
+        // 3. Ask WordPress which attachment owns the URL (also handles size variants).
+        $attachment_id = attachment_url_to_postid( $image_url );
+        $file          = $attachment_id ? get_attached_file( $attachment_id ) : false;
+
+        return ( is_string( $file ) && $this->is_valid_source_file( $file ) ) ? $file : '';
+    }
+
+    /**
      * Validate that a resolved source path points to a usable file.
      *
      * @param string $path The absolute filesystem path to validate.
@@ -358,15 +413,20 @@ class Ilove_Img_Wm_Process {
      * (standard in every WordPress environment), uploads it, and returns a type=image
      * element identical in structure to image mode.
      *
-     * IMAGE mode: the configured overlay image is uploaded as bytes via addFile() when it
-     * resolves to a local file (fix for *.local/LocalWP where addFileFromUrl is blocked),
-     * with addFileFromUrl() as a fallback for external public URLs.
+     * WHY size, rotation and opacity are baked into the overlay: the API ignores them on
+     * `type=image` elements, so Ilove_Img_Wm_Overlay applies them to the pixels before upload.
+     * Position (gravity) and mosaic are honoured by the API and stay element parameters.
      *
-     * TEXT mode: the text is rasterised to a transparent PNG by render_text_watermark(),
-     * uploaded as bytes, and the temp PNG is deleted immediately after upload.
+     * IMAGE mode: the configured overlay image is loaded from the local uploads folder when it
+     * resolves to a local file (fix for *.local/LocalWP where addFileFromUrl is blocked) or
+     * fetched from its public URL, styled, and uploaded as bytes. If it cannot be loaded or
+     * decoded, the original is uploaded unchanged (addFile() / addFileFromUrl()).
      *
-     * @param array              $options The decoded 'iloveimg_options_watermark' option.
-     * @param WatermarkImageTask $my_task The task the element belongs to.
+     * TEXT mode: the text is rasterised to a transparent PNG, styled, and uploaded as bytes.
+     *
+     * @param array              $options    The decoded 'iloveimg_options_watermark' option.
+     * @param WatermarkImageTask $my_task    The task the element belongs to.
+     * @param int                $base_width Width in pixels of the image being watermarked (0 = unknown, size is left to the overlay).
      *
      * @throws \RuntimeException When image mode is selected without a usable image URL.
      *
@@ -374,27 +434,35 @@ class Ilove_Img_Wm_Process {
      *
      * @since 3.0.0
      */
-    private function get_element_params( $options, $my_task ) {
+    private function get_element_params( $options, $my_task, int $base_width = 0 ) {
+
+        $overlay  = $this->get_overlay();
+        $scale    = $this->get_int_option( $options, 'iloveimg_field_scale', 33, 1, 100 );
+        $rotation = $this->get_int_option( $options, 'iloveimg_field_rotation', 0, 0, 359 );
+        $opacity  = $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 );
 
         // Build the common geometry — always present on a type=image element.
         $params = array(
             'type'                          => 'image',
-            'width_percent'                 => $this->get_int_option( $options, 'iloveimg_field_scale', 33, 1, 100 ),
-            // Opacity is intentionally NOT sent here: the API ignores element-level
-            // opacity/transparency on type=image elements, so it is baked into the overlay
-            // pixels by apply_opacity() before upload instead.
-            'rotation'                      => $this->get_int_option( $options, 'iloveimg_field_rotation', 0, 0, 359 ),
+            'width_percent'                 => $scale,
+            'rotation'                      => $rotation,
             'gravity'                       => $this->get_gravity( $options ),
             'mosaic'                        => ! empty( $options['iloveimg_field_mosaic'] ),
             'vertical_adjustment_percent'   => 2,
             'horizontal_adjustment_percent' => 2,
         );
 
-        $wm_type = isset( $options['iloveimg_field_type'] ) ? (string) $options['iloveimg_field_type'] : '';
+        $wm_type      = isset( $options['iloveimg_field_type'] ) ? (string) $options['iloveimg_field_type'] : '';
+        $file         = null;
+        $target_width = 0 < $base_width ? max( 1, (int) round( $base_width * $scale / 100 ) ) : 0; // 0 = unknown: keep the native size.
 
-        if ( 'text' !== $wm_type ) {
-            // IMAGE mode: validate the overlay URL, then upload as bytes if local,
-            // or fall back to addFileFromUrl for external/public URLs.
+        if ( 'text' === $wm_type ) {
+            // TEXT mode: the API's native type=text element returns DamagedFile for every request
+            // (see openspec/changes/fix-watermark-php83-processing/watermark-api-finding.md).
+            // The text is drawn at the target width so small stamps stay crisp instead of being shrunk.
+            $png = $this->style_overlay( $overlay, $overlay->render_text( $options, $target_width ), $params, $target_width, $opacity );
+        } else {
+            // IMAGE mode: validate the overlay URL first.
             $image_url = isset( $options['iloveimg_field_image'] ) ? trim( (string) $options['iloveimg_field_image'] ) : '';
 
             // The API fetches this URL, not WordPress, so validate its shape rather than
@@ -406,39 +474,27 @@ class Ilove_Img_Wm_Process {
             }
 
             // REQ-2: Upload as bytes when the URL resolves to a local file (fixes *.local).
-            $local_path = $this->resolve_source_path( $image_url );
-            $is_local   = $this->is_valid_source_file( $local_path );
-            $opacity    = $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 );
+            $local_path = $this->resolve_overlay_path( $image_url );
+            $is_local   = '' !== $local_path;
+            $image      = $overlay->load_image( $is_local ? $local_path : $image_url, $is_local );
+            $png        = null;
 
-            // Bake the opacity into a temp PNG; null means "upload the original unchanged".
-            $dimmed_png = 100 > $opacity ? $this->build_dimmed_overlay( $is_local ? $local_path : $image_url, $is_local, $opacity ) : null;
-
-            if ( null !== $dimmed_png ) {
+            if ( null !== $image ) {
                 try {
-                    $watermark = $my_task->addFile( $dimmed_png );
-                } finally {
-                    wp_delete_file( $dimmed_png ); // Clean up temp PNG even if addFile() throws.
+                    $png = $this->style_overlay( $overlay, $image, $params, $target_width, $opacity );
+                } catch ( \RuntimeException $e ) {
+                    $png = null; // Could not write the styled PNG: fall back to the original below.
                 }
-            } elseif ( $is_local ) {
-                $watermark = $my_task->addFile( $local_path );
-            } else {
-                $watermark = $my_task->addFileFromUrl( $image_url );
             }
 
-            $params['server_filename'] = $watermark->getServerFilename();
-
-            return $params;
+            // Unstyled fallback: the overlay could not be loaded, decoded or saved.
+            if ( null === $png ) {
+                $file = $is_local ? $my_task->addFile( $local_path ) : $this->upload_overlay_url( $my_task, $image_url );
+            }
         }
 
-        // TEXT mode: rasterise to a transparent PNG and upload as bytes.
-        // The API's native type=text element returns DamagedFile for every request
-        // (see openspec/changes/fix-watermark-php83-processing/watermark-api-finding.md).
-        $png  = $this->render_text_watermark( $options );
-        $file = null;
-        try {
-            $file = $my_task->addFile( $png );
-        } finally {
-            wp_delete_file( $png ); // Clean up temp PNG even if addFile() throws.
+        if ( null === $file ) {
+            $file = $this->upload_temp_png( $my_task, $png );
         }
 
         $params['server_filename'] = $file->getServerFilename();
@@ -447,120 +503,16 @@ class Ilove_Img_Wm_Process {
     }
 
     /**
-     * Rasterise the configured text to a transparent PNG and return the temp file path.
+     * Apply the configured size, rotation and opacity to an overlay and save it as a temp PNG.
      *
-     * WHY this method exists:
-     * The iLoveIMG developer API's `watermarkimage` tool returns `DamagedFile` for every
-     * `type=text` element (proven — see
-     * openspec/changes/fix-watermark-php83-processing/watermark-api-finding.md). Instead
-     * we render the text with PHP's GD extension (standard in every WordPress environment)
-     * and submit a `type=image` element, exactly as iloveimg.com's own watermark tool does.
+     * Rotation is baked only when GD can do it; in that case the element's own `rotation` is
+     * zeroed in $params so the API doesn't rotate a second time.
      *
-     * The PNG is rendered at size 72 for crispness; the API scales the overlay to the
-     * configured width_percent so the final watermark size is still controlled by settings.
-     * The background is fully transparent so the overlay composites cleanly over the base
-     * image. If FreeType/TTF is unavailable the renderer falls back to GD's built-in
-     * bitmapped font so text always renders without a fatal.
-     *
-     * The caller is responsible for deleting the returned temp file after addFile().
-     *
-     * @param array $options The decoded 'iloveimg_options_watermark' option.
-     *
-     * @throws \RuntimeException When the GD extension is entirely absent.
-     *
-     * @return string Absolute path to the rendered temp PNG.
-     *
-     * @since 3.0.0
-     */
-    private function render_text_watermark( $options ): string {
-
-        if ( ! function_exists( 'imagecreatetruecolor' ) ) {
-            throw new \RuntimeException( esc_html__( 'Image library (GD) is required to render text watermarks.', 'iloveimg-watermark' ) );
-        }
-
-        // Extract and validate text settings.
-        $text      = isset( $options['iloveimg_field_text'] ) ? trim( (string) $options['iloveimg_field_text'] ) : '';
-        $text      = '' !== $text ? $text : 'Sample';
-        $text      = function_exists( 'mb_substr' ) ? mb_substr( $text, 0, 100 ) : substr( $text, 0, 100 );
-        $color_raw = isset( $options['iloveimg_field_text_color'] ) ? trim( (string) $options['iloveimg_field_text_color'] ) : '';
-        $color_hex = preg_match( '/^#([0-9a-f]{3}|[0-9a-f]{6})$/i', $color_raw ) ? $color_raw : '#000000';
-        $family    = isset( $options['iloveimg_field_text_family'] ) ? (string) $options['iloveimg_field_text_family'] : '';
-        $bold      = ! empty( $options['iloveimg_field_text_bold'] );
-        $italic    = ! empty( $options['iloveimg_field_text_italic'] );
-        $size      = 72; // Render crisp at 72 pt; the API scales via width_percent.
-
-        // Resolve a usable TTF font (cascade: bundled → system → '').
-        $font_file = $this->get_font_file( $family, $bold, $italic );
-        $use_ttf   = '' !== $font_file && function_exists( 'imagettfbbox' ) && function_exists( 'imagettftext' );
-
-        // Parse hex color to RGB components.
-        $hex_clean = ltrim( $color_hex, '#' );
-        if ( 3 === strlen( $hex_clean ) ) {
-            $hex_clean = $hex_clean[0] . $hex_clean[0] . $hex_clean[1] . $hex_clean[1] . $hex_clean[2] . $hex_clean[2];
-        }
-        $r = (int) hexdec( substr( $hex_clean, 0, 2 ) );
-        $g = (int) hexdec( substr( $hex_clean, 2, 2 ) );
-        $b = (int) hexdec( substr( $hex_clean, 4, 2 ) );
-
-        // Determine canvas dimensions based on font availability.
-        $padding = 10;
-        $gd_font = 5; // Largest GD built-in font (9×15 px per char), used as fallback.
-
-        if ( $use_ttf ) {
-            $bbox = imagettfbbox( $size, 0, $font_file, $text );
-            if ( false !== $bbox ) {
-                // imagettfbbox at angle 0 returns eight coordinates (four corners).
-                // Indices 4 and 5 are the upper-right corner; 0 and 1 are the lower-left.
-                // The y-axis is positive downward, so height is the absolute difference of y values.
-                $text_width  = (int) abs( $bbox[4] - $bbox[0] );
-                $text_height = (int) abs( $bbox[5] - $bbox[1] );
-                $baseline_x  = $padding - (int) $bbox[6];
-                $baseline_y  = $padding + $text_height - (int) abs( $bbox[1] );
-            } else {
-                // imagettfbbox failed unexpectedly; fall back to built-in font sizing.
-                $use_ttf     = false;
-                $text_width  = imagefontwidth( $gd_font ) * strlen( $text );
-                $text_height = imagefontheight( $gd_font );
-                $baseline_x  = $padding;
-                $baseline_y  = $padding;
-            }
-        } else {
-            // GD built-in font: 9×15 px per character.
-            $text_width  = imagefontwidth( $gd_font ) * strlen( $text );
-            $text_height = imagefontheight( $gd_font );
-            $baseline_x  = $padding;
-            $baseline_y  = $padding;
-        }
-
-        $canvas_w = $text_width + $padding * 2;
-        $canvas_h = $text_height + $padding * 2;
-
-        // Create a true-colour image with a fully transparent background.
-        $img = imagecreatetruecolor( $canvas_w, $canvas_h );
-        imagealphablending( $img, false );  // Disable blending so the fill stays transparent.
-        imagesavealpha( $img, true );       // Preserve alpha channel in the saved PNG.
-        $transparent = imagecolorallocatealpha( $img, 0, 0, 0, 127 ); // 127 = fully transparent.
-        imagefill( $img, 0, 0, $transparent );
-
-        $ink = imagecolorallocate( $img, $r, $g, $b );
-
-        if ( $use_ttf ) {
-            imagettftext( $img, $size, 0, $baseline_x, $baseline_y, $ink, $font_file, $text );
-        } else {
-            // Fallback: GD built-in bitmapped font — no TTF/FreeType required.
-            // The API scales the overlay to width_percent, so the smaller pixel size is acceptable.
-            imagestring( $img, $gd_font, $baseline_x, $baseline_y, $text, $ink );
-        }
-
-        $this->apply_opacity( $img, $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 ) );
-
-        return $this->write_temp_png( $img );
-    }
-
-    /**
-     * Write a GD image to a temp .png file, destroy the GD resource, and return the path.
-     *
-     * @param \GdImage $img The GD image to persist (destroyed by this method).
+     * @param Ilove_Img_Wm_Overlay $overlay    The overlay builder.
+     * @param \GdImage             $img        The unstyled overlay (consumed).
+     * @param array                $params     The element parameters (rotation is zeroed when baked).
+     * @param int                  $target_width Width in pixels to scale the overlay to (0 = keep its current size).
+     * @param int                  $opacity    Opacity from 1 to 100.
      *
      * @throws \RuntimeException When the PNG cannot be written.
      *
@@ -568,288 +520,89 @@ class Ilove_Img_Wm_Process {
      *
      * @since 3.0.0
      */
-    private function write_temp_png( $img ): string {
-        $tmp_base = wp_tempnam( 'iloveimg-wm', get_temp_dir() );
-        $png_path = $tmp_base . '.png';
+    private function style_overlay( Ilove_Img_Wm_Overlay $overlay, \GdImage $img, array &$params, int $target_width, int $opacity ): string {
+        $bake_rotation = $overlay->can_rotate();
 
-        // wp_tempnam creates a placeholder at $tmp_base; clean it up and write PNG at the .png path.
-        wp_delete_file( $tmp_base );
-        $written = imagepng( $img, $png_path );
-        imagedestroy( $img );
+        $png = $overlay->save_png( $overlay->style( $img, $target_width, $bake_rotation ? $params['rotation'] : 0, $opacity ) );
 
-        if ( false === $written ) {
-            throw new \RuntimeException( esc_html__( 'Could not write the temporary watermark image.', 'iloveimg-watermark' ) );
+        if ( $bake_rotation ) {
+            $params['rotation'] = 0; // Already applied to the pixels; don't rotate twice.
         }
 
-        return $png_path;
+        return $png;
     }
 
     /**
-     * Bake an opacity percentage into a GD image's alpha channel.
+     * Ask the iLoveIMG API to download the watermark image from its URL.
      *
-     * GD alpha runs 0 (opaque) to 127 (transparent). Already-transparent pixels stay
-     * fully transparent because the colorize filter clamps at 127.
+     * Last resort when the image isn't a local file and couldn't be fetched by WordPress. The API
+     * can only fetch public URLs, so on a private site (e.g. *.local) its generic "not a valid URL"
+     * rejection is turned into a message that says what to do.
      *
-     * @param \GdImage $img             The true-colour GD image, modified in place.
-     * @param int      $opacity_percent Opacity from 1 (almost invisible) to 100 (unchanged).
+     * @param WatermarkImageTask $my_task   The task to upload to.
+     * @param string             $image_url The watermark image URL.
      *
-     * @return void
+     * @throws \RuntimeException When the API cannot download the URL.
      *
-     * @since 3.0.0
-     */
-    private function apply_opacity( $img, int $opacity_percent ): void {
-        if ( 100 <= $opacity_percent ) {
-            return;
-        }
-
-        imagealphablending( $img, false );
-        imagesavealpha( $img, true );
-        imagefilter( $img, IMG_FILTER_COLORIZE, 0, 0, 0, (int) round( ( 100 - $opacity_percent ) / 100 * 127 ) );
-    }
-
-    /**
-     * Re-encode an overlay image as a PNG with the configured opacity baked in.
-     *
-     * @param string $source     Local filesystem path, or public URL when $is_local is false.
-     * @param bool   $is_local   Whether $source is a local path.
-     * @param int    $opacity    Opacity from 1 to 99.
-     *
-     * @return string|null Temp PNG path (caller deletes it), or null when the overlay could
-     *                     not be fetched or decoded, so the caller uploads the original.
+     * @return \Iloveimg\File The uploaded file.
      *
      * @since 3.0.0
      */
-    private function build_dimmed_overlay( string $source, bool $is_local, int $opacity ): ?string {
-        if ( ! function_exists( 'imagecreatefromstring' ) ) {
-            return null;
-        }
-
-        if ( $is_local ) {
-            $bytes = file_get_contents( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local uploads file.
-        } else {
-            $response = wp_remote_get( $source, array( 'timeout' => 15 ) );
-            $bytes    = is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response )
-                ? false
-                : wp_remote_retrieve_body( $response );
-        }
-
-        if ( ! is_string( $bytes ) || '' === $bytes ) {
-            return null;
-        }
-
-        $src = imagecreatefromstring( $bytes );
-        if ( false === $src ) {
-            return null;
-        }
-
-        // Copy onto a true-colour canvas so palette/GIF sources support the alpha filter.
-        $w   = imagesx( $src );
-        $h   = imagesy( $src );
-        $img = imagecreatetruecolor( $w, $h );
-        imagealphablending( $img, false );
-        imagesavealpha( $img, true );
-        imagefill( $img, 0, 0, imagecolorallocatealpha( $img, 0, 0, 0, 127 ) );
-        imagecopy( $img, $src, 0, 0, 0, 0, $w, $h );
-        imagedestroy( $src );
-
-        $this->apply_opacity( $img, $opacity );
-
+    private function upload_overlay_url( $my_task, string $image_url ) {
         try {
-            return $this->write_temp_png( $img );
-        } catch ( \RuntimeException $e ) {
-            return null;
+            return $my_task->addFileFromUrl( $image_url );
+        } catch ( UploadException $e ) {
+            error_log( 'iLoveIMG watermark: the API could not download the watermark image URL (' . $image_url . '): ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+            throw new \RuntimeException( esc_html__( 'The watermark image could not be read from this site, and the iLoveIMG API cannot download it from its URL (the site may not be publicly reachable). Select the watermark image again in the plugin settings.', 'iloveimg-watermark' ), 0, $e ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- $e is the previous exception object, not output.
         }
     }
 
     /**
-     * Resolve a usable TTF font file path, or return '' to signal the GD built-in fallback.
+     * Upload a temp PNG to the task and delete it, even when the upload throws.
      *
-     * The resolution cascade is:
-     *   1. BUNDLED  — ILOVE_IMG_WM_FONTS_DIR (admin/fonts/). DejaVu TTFs are added separately;
-     *                 see admin/fonts/README.md for how to add or replace them.
-     *   2. SYSTEM   — common known TTF paths on Linux (DejaVu/Liberation), Windows (arial/
-     *                 times/cour variants), and macOS (/Library/Fonts, /System/Library/Fonts).
-     *   3. ''       — no TTF found; the caller renders with GD's built-in bitmapped font.
+     * @param WatermarkImageTask $my_task The task to upload to.
+     * @param string             $png     Absolute path of the temp PNG.
      *
-     * Family mapping (UI name → base family used for file lookup):
-     *   Times New Roman → serif | Courier → mono | everything else → sans.
-     *
-     * Style mapping (bold/italic flags → variant suffix):
-     *   bold+italic → BoldItalic | bold → Bold | italic → Italic | neither → Regular.
-     *
-     * Only paths that actually file_exists() are returned.
-     *
-     * @param string $family The font family name from the settings (e.g. 'Arial', 'Courier').
-     * @param bool   $bold   Whether bold style is requested.
-     * @param bool   $italic Whether italic style is requested.
-     *
-     * @return string Absolute path to a usable .ttf file, or '' when none is found.
+     * @return \Iloveimg\File The uploaded file.
      *
      * @since 3.0.0
      */
-    private function get_font_file( $family, $bold, $italic ): string {
+    private function upload_temp_png( $my_task, string $png ) {
+        try {
+            return $my_task->addFile( $png );
+        } finally {
+            wp_delete_file( $png );
+        }
+    }
 
-        // Map the UI family name to the base family we have font files for.
-        if ( 'Times New Roman' === $family ) {
-            $base = 'serif';
-        } elseif ( 'Courier' === $family ) {
-            $base = 'mono';
-        } else {
-            $base = 'sans';
+    /**
+     * Lazily create the overlay builder.
+     *
+     * @return Ilove_Img_Wm_Overlay
+     *
+     * @since 3.0.0
+     */
+    private function get_overlay(): Ilove_Img_Wm_Overlay {
+        if ( null === $this->overlay ) {
+            $this->overlay = new Ilove_Img_Wm_Overlay();
         }
 
-        // Map bold/italic flags to a style variant name.
-        if ( $bold && $italic ) {
-            $style = 'BoldItalic';
-        } elseif ( $bold ) {
-            $style = 'Bold';
-        } elseif ( $italic ) {
-            $style = 'Italic';
-        } else {
-            $style = 'Regular';
-        }
+        return $this->overlay;
+    }
 
-        // 1. Bundled DejaVu TTFs (see admin/fonts/README.md for how to add them).
-        $bundled_map = array(
-            'sans'  => array(
-                'Regular'    => 'DejaVuSans.ttf',
-                'Bold'       => 'DejaVuSans-Bold.ttf',
-                'Italic'     => 'DejaVuSans-Oblique.ttf',
-                'BoldItalic' => 'DejaVuSans-BoldOblique.ttf',
-            ),
-            'serif' => array(
-                'Regular'    => 'DejaVuSerif.ttf',
-                'Bold'       => 'DejaVuSerif-Bold.ttf',
-                'Italic'     => 'DejaVuSerif.ttf',         // No italic variant; fall back to regular.
-                'BoldItalic' => 'DejaVuSerif-Bold.ttf',    // No bold-italic; fall back to bold.
-            ),
-            'mono'  => array(
-                'Regular'    => 'DejaVuSansMono.ttf',
-                'Bold'       => 'DejaVuSansMono-Bold.ttf',
-                'Italic'     => 'DejaVuSansMono.ttf',      // No italic variant; fall back to regular.
-                'BoldItalic' => 'DejaVuSansMono-Bold.ttf', // No bold-italic; fall back to bold.
-            ),
-        );
+    /**
+     * Read an image's width in pixels.
+     *
+     * @param string $path Absolute path of the image.
+     *
+     * @return int The width, or 0 when it cannot be read.
+     *
+     * @since 3.0.0
+     */
+    private function get_image_width( string $path ): int {
+        $size = wp_getimagesize( $path );
 
-        if ( defined( 'ILOVE_IMG_WM_FONTS_DIR' ) ) {
-            $candidate = ILOVE_IMG_WM_FONTS_DIR . $bundled_map[ $base ][ $style ];
-            if ( file_exists( $candidate ) ) {
-                return $candidate;
-            }
-        }
-
-        // 2. System font paths — probe common locations on each platform.
-        $system_candidates = array();
-
-        if ( 'Linux' === PHP_OS_FAMILY ) {
-            $linux_map         = array(
-                'sans'  => array(
-                    'Regular'    => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-                    ),
-                    'Bold'       => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf',
-                    ),
-                    'Italic'     => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf',
-                    ),
-                    'BoldItalic' => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf',
-                    ),
-                ),
-                'serif' => array(
-                    'Regular'    => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf',
-                    ),
-                    'Bold'       => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf',
-                    ),
-                    'Italic'     => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf',
-                    ),
-                    'BoldItalic' => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf',
-                    ),
-                ),
-                'mono'  => array(
-                    'Regular'    => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf',
-                    ),
-                    'Bold'       => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf',
-                    ),
-                    'Italic'     => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationMono-Italic.ttf',
-                    ),
-                    'BoldItalic' => array(
-                        '/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf',
-                        '/usr/share/fonts/truetype/liberation/LiberationMono-BoldItalic.ttf',
-                    ),
-                ),
-            );
-            $system_candidates = $linux_map[ $base ][ $style ];
-        } elseif ( 'Windows' === PHP_OS_FAMILY ) {
-            $win_map             = array(
-                'sans'  => array(
-                    'Regular'    => 'C:/Windows/Fonts/arial.ttf',
-                    'Bold'       => 'C:/Windows/Fonts/arialbd.ttf',
-                    'Italic'     => 'C:/Windows/Fonts/ariali.ttf',
-                    'BoldItalic' => 'C:/Windows/Fonts/arialbi.ttf',
-                ),
-                'serif' => array(
-                    'Regular'    => 'C:/Windows/Fonts/times.ttf',
-                    'Bold'       => 'C:/Windows/Fonts/timesbd.ttf',
-                    'Italic'     => 'C:/Windows/Fonts/timesi.ttf',
-                    'BoldItalic' => 'C:/Windows/Fonts/timesbi.ttf',
-                ),
-                'mono'  => array(
-                    'Regular'    => 'C:/Windows/Fonts/cour.ttf',
-                    'Bold'       => 'C:/Windows/Fonts/courbd.ttf',
-                    'Italic'     => 'C:/Windows/Fonts/couri.ttf',
-                    'BoldItalic' => 'C:/Windows/Fonts/courbi.ttf',
-                ),
-            );
-            $system_candidates[] = $win_map[ $base ][ $style ];
-        } elseif ( 'Darwin' === PHP_OS_FAMILY ) {
-            // macOS: common font locations for sans/serif/mono.
-            // Bold and italic variants are not mapped here; GD will render them unstyled using the regular face.
-            if ( 'sans' === $base ) {
-                $system_candidates = array(
-                    '/Library/Fonts/Arial.ttf',
-                    '/System/Library/Fonts/Supplemental/Arial.ttf',
-                );
-            } elseif ( 'serif' === $base ) {
-                $system_candidates = array(
-                    '/Library/Fonts/Times New Roman.ttf',
-                    '/System/Library/Fonts/Supplemental/Times New Roman.ttf',
-                );
-            } else {
-                $system_candidates = array(
-                    '/Library/Fonts/Courier New.ttf',
-                    '/System/Library/Fonts/Supplemental/Courier New.ttf',
-                );
-            }
-        }
-
-        foreach ( $system_candidates as $candidate ) {
-            if ( file_exists( $candidate ) ) {
-                return $candidate;
-            }
-        }
-
-        // 3. No TTF found — signal the caller to use GD's built-in bitmapped font.
-        return '';
+        return is_array( $size ) ? (int) $size[0] : 0;
     }
 
     /**
