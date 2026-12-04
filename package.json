@@ -1,6 +1,6 @@
 {
   "name": "iloveimg-wp-watermark",
-  "version": "1.0.0",
+  "version": "3.0.0",
   "description": "iLoveIMG Watermark. Protect your images with automatic, easy-to-use watermarking.",
   "main": "index.js",
   "scripts": {

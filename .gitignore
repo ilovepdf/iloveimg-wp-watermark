@@ -9,8 +9,10 @@ vendor/*
 !/vendor/symfony/
 !/vendor/firebase/
 !/vendor/psr/
-composer.lock
-package-lock.json
+
+# Environment / secrets
+.env
+.env*
 
 # Compiled Java class files
 *.class
