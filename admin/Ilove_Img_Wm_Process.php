@@ -428,8 +428,42 @@ class Ilove_Img_Wm_Process {
         }
 
         $params['server_filename'] = $file->getServerFilename();
+        $params['transparency']    = 100; // Opacity is already baked into the PNG; avoid applying it twice.
 
         return $params;
+    }
+
+    /**
+     * Parses a CSS colour string into RGB components.
+     *
+     * Accepts `#rgb`, `#rrggbb`, `rgb(r, g, b)` and `rgba(r, g, b, a)` (alpha is ignored).
+     * Anything else, or a channel outside 0-255, falls back to black.
+     *
+     * @param string $raw Raw colour value as saved in the plugin options.
+     *
+     * @return int[] Three integers: red, green, blue.
+     *
+     * @since 3.0.0
+     */
+    private function parse_hex_or_rgb_color( string $raw ): array {
+        $raw = trim( $raw );
+
+        if ( preg_match( '/^#([0-9a-f]{3}|[0-9a-f]{6})$/i', $raw, $m ) ) {
+            $hex = $m[1];
+            if ( 3 === strlen( $hex ) ) {
+                $hex = $hex[0] . $hex[0] . $hex[1] . $hex[1] . $hex[2] . $hex[2];
+            }
+            return array( (int) hexdec( substr( $hex, 0, 2 ) ), (int) hexdec( substr( $hex, 2, 2 ) ), (int) hexdec( substr( $hex, 4, 2 ) ) );
+        }
+
+        if ( preg_match( '/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*(?:\d*\.?\d+)\s*)?\)$/i', $raw, $m ) ) {
+            $channels = array( (int) $m[1], (int) $m[2], (int) $m[3] );
+            if ( max( $channels ) <= 255 ) {
+                return $channels;
+            }
+        }
+
+        return array( 0, 0, 0 );
     }
 
     /**
@@ -469,7 +503,6 @@ class Ilove_Img_Wm_Process {
         $text      = '' !== $text ? $text : 'Sample';
         $text      = function_exists( 'mb_substr' ) ? mb_substr( $text, 0, 100 ) : substr( $text, 0, 100 );
         $color_raw = isset( $options['iloveimg_field_text_color'] ) ? trim( (string) $options['iloveimg_field_text_color'] ) : '';
-        $color_hex = preg_match( '/^#([0-9a-f]{3}|[0-9a-f]{6})$/i', $color_raw ) ? $color_raw : '#000000';
         $family    = isset( $options['iloveimg_field_text_family'] ) ? (string) $options['iloveimg_field_text_family'] : '';
         $bold      = ! empty( $options['iloveimg_field_text_bold'] );
         $italic    = ! empty( $options['iloveimg_field_text_italic'] );
@@ -479,14 +512,8 @@ class Ilove_Img_Wm_Process {
         $font_file = $this->get_font_file( $family, $bold, $italic );
         $use_ttf   = '' !== $font_file && function_exists( 'imagettfbbox' ) && function_exists( 'imagettftext' );
 
-        // Parse hex color to RGB components.
-        $hex_clean = ltrim( $color_hex, '#' );
-        if ( 3 === strlen( $hex_clean ) ) {
-            $hex_clean = $hex_clean[0] . $hex_clean[0] . $hex_clean[1] . $hex_clean[1] . $hex_clean[2] . $hex_clean[2];
-        }
-        $r = (int) hexdec( substr( $hex_clean, 0, 2 ) );
-        $g = (int) hexdec( substr( $hex_clean, 2, 2 ) );
-        $b = (int) hexdec( substr( $hex_clean, 4, 2 ) );
+        // Parse the picker colour (hex, rgb() or rgba()) to RGB components.
+        list( $r, $g, $b ) = $this->parse_hex_or_rgb_color( $color_raw );
 
         // Determine canvas dimensions based on font availability.
         $padding = 10;
@@ -536,6 +563,20 @@ class Ilove_Img_Wm_Process {
             // Fallback: GD built-in bitmapped font — no TTF/FreeType required.
             // The API scales the overlay to width_percent, so the smaller pixel size is acceptable.
             imagestring( $img, $gd_font, $baseline_x, $baseline_y, $text, $ink );
+        }
+
+        // The API ignores `transparency` on image overlays, so bake the opacity into the PNG alpha.
+        // GD alpha: 0 = opaque, 127 = transparent; scaling keeps antialiased edges proportional.
+        $opacity = $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 );
+        if ( $opacity < 100 ) {
+            for ( $y = 0; $y < $canvas_h; $y++ ) {
+                for ( $x = 0; $x < $canvas_w; $x++ ) {
+                    $pixel     = imagecolorat( $img, $x, $y );
+                    $old_alpha = ( $pixel >> 24 ) & 0x7F;
+                    $new_alpha = 127 - (int) round( ( 127 - $old_alpha ) * $opacity / 100 );
+                    imagesetpixel( $img, $x, $y, ( $new_alpha << 24 ) | ( $pixel & 0xFFFFFF ) );
+                }
+            }
         }
 
         // Write to a temp file with a .png suffix.

@@ -23,7 +23,7 @@ export const initWatermarkPreview = () => {
 			['#600', '#783f04', '#7f6000', '#274e13', '#0c343d', '#073763', '#20124d', '#4c1130'],
 		],
 		change: function (color) {
-			jQuery('#iloveimg_field_text_color').val(color);
+			jQuery('#iloveimg_field_text_color').val(color ? color.toHexString() : '');
 			changeTextStyle();
 		},
 	});
