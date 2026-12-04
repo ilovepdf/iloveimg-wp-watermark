@@ -406,7 +406,19 @@ class Ilove_Img_Wm_Process {
             // REQ-2: Upload as bytes when the URL resolves to a local file (fixes *.local).
             $local_path = $this->resolve_source_path( $image_url );
             if ( $this->is_valid_source_file( $local_path ) ) {
-                $watermark = $my_task->addFile( $local_path );
+                $opacity = (int) $params['transparency'];
+                // Bake the opacity into a temp PNG copy; '' means GD can't decode it, so upload the original.
+                $png = $opacity < 100 ? $this->render_image_with_opacity( $local_path, $opacity ) : '';
+                if ( '' !== $png ) {
+                    try {
+                        $watermark = $my_task->addFile( $png );
+                    } finally {
+                        wp_delete_file( $png ); // Clean up temp PNG even if addFile() throws.
+                    }
+                    $params['transparency'] = 100; // Opacity is already baked into the PNG; avoid applying it twice.
+                } else {
+                    $watermark = $my_task->addFile( $local_path );
+                }
             } else {
                 $watermark = $my_task->addFileFromUrl( $image_url );
             }
@@ -566,19 +578,53 @@ class Ilove_Img_Wm_Process {
         }
 
         // The API ignores `transparency` on image overlays, so bake the opacity into the PNG alpha.
-        // GD alpha: 0 = opaque, 127 = transparent; scaling keeps antialiased edges proportional.
-        $opacity = $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 );
-        if ( $opacity < 100 ) {
-            for ( $y = 0; $y < $canvas_h; $y++ ) {
-                for ( $x = 0; $x < $canvas_w; $x++ ) {
-                    $pixel     = imagecolorat( $img, $x, $y );
-                    $old_alpha = ( $pixel >> 24 ) & 0x7F;
-                    $new_alpha = 127 - (int) round( ( 127 - $old_alpha ) * $opacity / 100 );
-                    imagesetpixel( $img, $x, $y, ( $new_alpha << 24 ) | ( $pixel & 0xFFFFFF ) );
-                }
-            }
+        $this->apply_opacity( $img, $this->get_int_option( $options, 'iloveimg_field_opacity', 100, 1, 100 ) );
+
+        return $this->write_temp_png( $img );
+    }
+
+    /**
+     * Scales the alpha channel of a true-colour GD image by an opacity percentage, in place.
+     *
+     * GD alpha: 0 = opaque, 127 = transparent; scaling keeps antialiased edges proportional.
+     * The image must have alpha blending disabled and alpha saving enabled. No-op at 100.
+     *
+     * @param \GdImage $img     True-colour GD image to modify.
+     * @param int      $opacity Opacity percentage, 1-100 (100 = unchanged).
+     *
+     * @since 3.0.0
+     */
+    private function apply_opacity( \GdImage $img, int $opacity ): void {
+        if ( $opacity >= 100 ) {
+            return;
         }
 
+        $width  = imagesx( $img );
+        $height = imagesy( $img );
+        for ( $y = 0; $y < $height; $y++ ) {
+            for ( $x = 0; $x < $width; $x++ ) {
+                $pixel     = imagecolorat( $img, $x, $y );
+                $old_alpha = ( $pixel >> 24 ) & 0x7F;
+                $new_alpha = 127 - (int) round( ( 127 - $old_alpha ) * $opacity / 100 );
+                imagesetpixel( $img, $x, $y, ( $new_alpha << 24 ) | ( $pixel & 0xFFFFFF ) );
+            }
+        }
+    }
+
+    /**
+     * Writes a GD image to a temp PNG file and frees the image.
+     *
+     * The caller is responsible for deleting the returned temp file.
+     *
+     * @param \GdImage $img GD image to write; destroyed by this method.
+     *
+     * @throws \RuntimeException When the PNG cannot be written.
+     *
+     * @return string Absolute path to the temp PNG.
+     *
+     * @since 3.0.0
+     */
+    private function write_temp_png( \GdImage $img ): string {
         // Write to a temp file with a .png suffix.
         $tmp_dir  = get_temp_dir();
         $tmp_base = wp_tempnam( 'iloveimg-wm', $tmp_dir );
@@ -593,6 +639,43 @@ class Ilove_Img_Wm_Process {
         imagedestroy( $img );
 
         return $png_path;
+    }
+
+    /**
+     * Bakes an opacity into a copy of a local overlay image and returns the temp PNG path.
+     *
+     * The API ignores `transparency` on image overlays, so the alpha is applied locally.
+     * Returns '' when GD is unavailable or the file cannot be decoded (e.g. SVG); the caller
+     * then uploads the original and keeps the configured transparency.
+     * The caller is responsible for deleting the returned temp file after addFile().
+     *
+     * @param string $local_path Absolute path to the overlay image.
+     * @param int    $opacity    Opacity percentage, 1-99.
+     *
+     * @throws \RuntimeException When the temp PNG cannot be written.
+     *
+     * @return string Temp PNG path, or '' to signal the fallback.
+     *
+     * @since 3.0.0
+     */
+    private function render_image_with_opacity( string $local_path, int $opacity ): string {
+        if ( ! function_exists( 'imagecreatefromstring' ) || ! function_exists( 'imagepalettetotruecolor' ) ) {
+            return '';
+        }
+
+        $contents = file_get_contents( $local_path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local file path, not a URL.
+        // Suppress GD's decode warning: an undecodable file is handled explicitly via the '' fallback below.
+        $img = false !== $contents ? @imagecreatefromstring( $contents ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+        if ( false === $img ) {
+            return '';
+        }
+
+        imagepalettetotruecolor( $img );
+        imagealphablending( $img, false );
+        imagesavealpha( $img, true );
+        $this->apply_opacity( $img, $opacity );
+
+        return $this->write_temp_png( $img );
     }
 
     /**
