@@ -1,14 +1,14 @@
-# Node/composer artifact files
+# Node/composer artifact files — vendor/ is built by CI from committed lockfiles
 node_modules/
-vendor/*
-!/vendor/autoload.php
-!/vendor/composer/
-!/vendor/ilovepdf/
-!/vendor/guzzlehttp/
-!/vendor/ralouphie/
-!/vendor/symfony/
-!/vendor/firebase/
-!/vendor/psr/
+vendor/
+dist/
+# Lockfiles are committed: CI (npm ci, composer audit --locked) depends on them
+
+# Assets built by gulp (npm run build) — built by CI from the sources in dev/
+assets/css/app.min.css
+assets/js/main.min.js
+assets/js/main.min.js.map
+assets/js/spectrum.min.js
 
 # Environment / secrets
 .env
