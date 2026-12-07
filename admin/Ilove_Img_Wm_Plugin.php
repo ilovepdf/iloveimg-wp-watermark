@@ -96,6 +96,22 @@ class Ilove_Img_Wm_Plugin {
     }
 
     /**
+     * Shows an actionable notice when the compiled assets have not been built yet.
+     */
+    public function render_missing_build_notice() {
+        printf(
+            '<div class="notice notice-error"><p>%s</p></div>',
+            wp_kses_post(
+                sprintf(
+                    /* translators: %s: command to run in the plugin directory. */
+                    __( 'iLoveIMG Watermark: the build assets are missing. Run %s in the plugin directory.', 'iloveimg-watermark' ),
+                    '<code>npm ci &amp;&amp; npm run build</code>'
+                )
+            )
+        );
+    }
+
+    /**
 	 * Register scripts and styles for the admin area functionality of the plugin.
      *
      * This method is responsible for registering the necessary scripts and styles for the admin area functionality of the plugin.
@@ -108,6 +124,12 @@ class Ilove_Img_Wm_Plugin {
         global $pagenow, $hook_suffix;
 
 		if ( ( 'upload.php' === $pagenow || 'iloveimg_page_iloveimg-watermark-admin-page' === $hook_suffix || 'iloveimg_page_iloveimg-compress-admin-page' === $hook_suffix || 'media-new.php' === $pagenow || 'post.php' === $pagenow ) && get_current_screen()->post_type !== 'product' ) {
+
+            // Assets are built with `npm run build` and are git-ignored; a fresh clone must build them first.
+            if ( ! file_exists( plugin_dir_path( __DIR__ ) . 'assets/js/main.min.js' ) ) {
+                add_action( 'admin_notices', array( $this, 'render_missing_build_notice' ) );
+                return;
+            }
 
             wp_enqueue_script(
                 self::NAME . '_spectrum_admin',

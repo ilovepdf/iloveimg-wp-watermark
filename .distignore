@@ -4,7 +4,10 @@
 .distignore
 .gitignore
 CHANGELOG.md
+.gitattributes
+.npmrc
 composer.json
+composer.lock
 package.json
 package-lock.json
 phpstan.neon
@@ -13,3 +16,9 @@ gulpfile.mjs
 jsconfig.json
 *.log
 *.zip
+
+# Environment / secrets
+.env
+.env*
+
+assets/**/*.map

@@ -25,7 +25,28 @@ if ( ! defined( 'WPINC' ) ) {
     die;
 }
 
-require_once plugin_dir_path( __FILE__ ) . '/vendor/autoload.php';
+// vendor/ is git-ignored (built by CI/composer); without it nothing can load, so show an
+// admin notice instead of a fatal error.
+if ( ! file_exists( plugin_dir_path( __FILE__ ) . 'vendor/autoload.php' ) ) {
+    add_action(
+        'admin_notices',
+        static function () {
+            printf(
+                '<div class="notice notice-error"><p>%s</p></div>',
+                wp_kses_post(
+                    sprintf(
+                        /* translators: %s: command to run in the plugin directory. */
+                        __( 'iLoveIMG Watermark: the Composer dependencies are missing. Run %s in the plugin directory, then deactivate and reactivate the plugin.', 'iloveimg-watermark' ),
+                        '<code>composer install</code>'
+                    )
+                )
+            );
+        }
+    );
+    return;
+}
+
+require_once plugin_dir_path( __FILE__ ) . 'vendor/autoload.php';
 
 if ( ini_get( 'max_execution_time' ) < 300 ) {
     set_time_limit( 300 );
