@@ -50,6 +50,12 @@ gulp.task('build-js', async function () {
             ...(isProduction ? [terser({
                 mangle: {
                     reserved: ['__', '_x', '_n', '_nx', 'sprintf']
+                },
+                // Keep "translators:" comments through minification: `wp i18n make-pot`
+                // scans the compiled assets/js/main.min.js, and without this terser
+                // strips them by default, leaving placeholder strings without context.
+                format: {
+                    comments: /translators:/i
                 }
             })] : []),
         ],

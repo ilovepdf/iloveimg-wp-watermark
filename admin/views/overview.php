@@ -43,6 +43,7 @@ use Ilove_Img_Wm\Ilove_Img_Wm_Resources;
 	</div>
 	<h4>
 		<?php
+		/* translators: %2$s: total number of images, %1$s: number of images already watermarked. */
 		$ilove_img_wm_line_scaped_summary = esc_html_x( "Your images, summary:\nTotal images: %2\$s\nWatermarked images: %1\$s", 'Overview: watermark summary', 'iloveimg-watermark' );
 		$ilove_img_wm_formatted_summary   = nl2br( $ilove_img_wm_line_scaped_summary );
 		$ilove_img_wm_allowed_tags        = array(
