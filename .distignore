@@ -5,6 +5,7 @@
 .gitignore
 CHANGELOG.md
 .gitattributes
+.npmrc
 composer.json
 composer.lock
 package.json
@@ -15,3 +16,9 @@ gulpfile.mjs
 jsconfig.json
 *.log
 *.zip
+
+# Environment / secrets
+.env
+.env*
+
+assets/**/*.map
