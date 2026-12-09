@@ -1,13 +1,13 @@
 === iLoveIMG Watermark ===
 Plugin Name: iLoveIMG Watermark
-Version: 2.3.0
+Version: 2.3.1
 Author: iLovePDF
 Author URI: https://www.iloveimg.com/
 Contributors: iLovePDF
 Tags: watermark, image protection, photography, picture, e-commerce
 Requires at least: 6.1
 Tested up to: 6.9
-Stable tag: 2.3.0
+Stable tag: 2.3.1
 Requires PHP: 8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -99,6 +99,12 @@ Moreover, all processed files are automatically deleted from our servers after b
 4. Image listing page.
 
 == Changelog ==
+= 2.3.1 =
+Security
+
+Fixed SQL injection in the media list table sort (orderby/order parameters are now restricted to an allowlist of columns and ASC/DESC).
+Added capability (manage_options) and nonce checks to the restore-all, clear-backup, and set-watermark-image AJAX handlers.
+
 = 2.3.0 =
 Improved
 
