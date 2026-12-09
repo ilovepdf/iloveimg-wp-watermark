@@ -35,6 +35,7 @@ export const initClearBackup = () => {
                 type: 'POST',
                 data: {
                     action: 'ilove_img_wm_clear_backup',
+                    nonce: iloveimgWatermark.nonce,
                 },
                 success: function () {
                     element.removeAttr('disabled');
