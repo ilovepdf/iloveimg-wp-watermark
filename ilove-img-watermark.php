@@ -10,7 +10,7 @@
  * Plugin Name:       iLoveIMG Watermark
  * Plugin URI:        https://iloveapi.com/
  * Description:       Protect your images with automatic, easy-to-use watermarking.
- * Version:           2.3.0
+ * Version:           2.3.1
  * Requires at least: 6.1
  * Requires PHP:      8.2
  * Author:            iLoveIMG

@@ -35,6 +35,7 @@ export const initRestoreAllFiles = () => {
                 type: 'POST',
                 data: {
                     action: 'ilove_img_wm_restore_all',
+                    nonce: iloveimgWatermark.nonce,
                 },
                 success: function () {
                     element.removeAttr('disabled');

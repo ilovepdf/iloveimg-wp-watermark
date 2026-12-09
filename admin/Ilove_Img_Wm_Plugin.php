@@ -18,7 +18,7 @@ class Ilove_Img_Wm_Plugin {
 	 * @access   public
 	 * @var      string    VERSION    The current version of the plugin.
 	 */
-    const VERSION = '2.3.0';
+    const VERSION = '2.3.1';
 
     /**
 	 * The unique identifier of this plugin.
@@ -175,6 +175,12 @@ class Ilove_Img_Wm_Plugin {
      */
     public function ilove_img_wm_restore_all() {
 
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( __( 'You are not allowed to perform this action.', 'iloveimg-watermark' ), 403 );
+        }
+
+        check_ajax_referer( 'iloveimg_watermark_nonce', 'nonce' );
+
         if ( is_dir( ILOVE_IMG_WM_BACKUP_FOLDER ) ) {
             $images_restore = json_decode( get_option( 'iloveimg_images_to_restore' ), true );
 
@@ -200,6 +206,12 @@ class Ilove_Img_Wm_Plugin {
      * This method is responsible for processing an AJAX request to clear the backup of watermarked images. It checks for the presence of a backup folder and, if found, deletes the entire backup folder and related options.
      */
     public function ilove_img_wm_clear_backup() {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( __( 'You are not allowed to perform this action.', 'iloveimg-watermark' ), 403 );
+        }
+
+        check_ajax_referer( 'iloveimg_watermark_nonce', 'nonce' );
+
         if ( is_dir( ILOVE_IMG_WM_BACKUP_FOLDER ) ) {
             Ilove_Img_Wm_Resources::rrmdir( ILOVE_IMG_WM_BACKUP_FOLDER );
             delete_option( 'iloveimg_images_to_restore' );
@@ -304,6 +316,12 @@ class Ilove_Img_Wm_Plugin {
      * This method handles an AJAX request to set the watermark image option in user settings. It unsets the automatic watermarking option and updates the watermark image option in user settings.
      */
     public function ilove_img_wm_library_set_watermark_image() {
+        if ( ! current_user_can( 'manage_options' ) ) {
+            wp_send_json_error( __( 'You are not allowed to perform this action.', 'iloveimg-watermark' ), 403 );
+        }
+
+        check_ajax_referer( 'iloveimg_watermark_nonce', 'nonce' );
+
         $_wm_options = json_decode( get_option( 'iloveimg_options_watermark' ), true );
         unset( $_wm_options['iloveimg_field_autowatermark'] );
 
