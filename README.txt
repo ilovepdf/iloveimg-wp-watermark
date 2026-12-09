@@ -107,6 +107,12 @@ Improved
 Fixed
 * Updated bundled libraries to patch reported vulnerabilities in guzzlehttp/guzzle and guzzlehttp/psr7.
 
+= 2.3.1 =
+Security
+
+Fixed SQL injection in the media list table sort (orderby/order parameters are now restricted to an allowlist of columns and ASC/DESC).
+Added capability (manage_options) and nonce checks to the restore-all, clear-backup, and set-watermark-image AJAX handlers.
+
 = 2.3.0 =
 Improved
 

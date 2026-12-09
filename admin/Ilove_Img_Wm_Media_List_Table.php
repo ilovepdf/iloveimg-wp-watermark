@@ -204,21 +204,17 @@ class Ilove_Img_Wm_Media_List_Table extends WP_List_Table {
          * be able to use your precisely-queried data immediately.
          */
 
-        // Allowlist: maps the sortable-column key (from $_GET['orderby']) to the real DB column.
-        // 'file' sorts by post_title; the others map 1-to-1 with wp_posts columns.
-        $allowed_orderby_map = array(
-            'file'        => 'post_title',
-            'post_author' => 'post_author',
-            'post_date'   => 'post_date',
-        );
+        $order = 'ORDER BY post_date DESC';
 
-        $orderby_req = isset( $_GET['orderby'] ) ? sanitize_text_field( wp_unslash( $_GET['orderby'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $order_dir   = ( isset( $_GET['order'] ) && 'ASC' === strtoupper( sanitize_text_field( wp_unslash( $_GET['order'] ) ) ) ) ? 'ASC' : 'DESC'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        // Allowlist-based ORDER BY: prevent SQL injection via unvalidated $_GET params.
+        $allowed_orderby = array( 'file', 'post_author', 'post_date' );
+        $orderby_req     = isset( $_GET['orderby'] ) ? sanitize_text_field( wp_unslash( $_GET['orderby'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $order_dir       = ( isset( $_GET['order'] ) && 'ASC' === strtoupper( sanitize_text_field( wp_unslash( $_GET['order'] ) ) ) ) ? 'ASC' : 'DESC'; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 
-        if ( isset( $allowed_orderby_map[ $orderby_req ] ) ) {
-            $order = 'ORDER BY ' . $allowed_orderby_map[ $orderby_req ] . ' ' . $order_dir;
-        } else {
-            $order = 'ORDER BY post_date DESC';
+        if ( in_array( $orderby_req, $allowed_orderby, true ) ) {
+            // 'file' is a UI alias; the real DB column is post_title.
+            $db_column = ( 'file' === $orderby_req ) ? 'post_title' : $orderby_req;
+            $order     = 'ORDER BY ' . $db_column . ' ' . $order_dir;
         }
 
         $data = $wpdb->get_results(// phpcs:ignore
