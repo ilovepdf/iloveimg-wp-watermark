@@ -7,7 +7,7 @@
   `iloveimg-wp-watermark.<version>` (e.g. `iloveimg-wp-watermark.3.0.0`), on SDK requests, on login/register
   and on the account-data requests. `ilovepdf/iloveimg-php` is patched at install time
   (`patches/iloveimg-php-client-version.patch`, applied by `cweagans/composer-patches`) to add
-  `Iloveimg::setClientVersion()`.
+  `Iloveimg::setClientVersion()`, which is re-set right before each task because the SDK static is shared with sibling iLove plugins.
 
 ### Changed
 - **Text watermarks are now rendered to a PNG and sent as image elements**, because the

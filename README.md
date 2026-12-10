@@ -77,7 +77,7 @@ Every request to the iLoveIMG API carries a `v` parameter that identifies the cl
 
 - The value is built in `ilove-img-watermark.php` from `Ilove_Img_Wm_Plugin::VERSION` (`ILOVE_IMG_WM_API_CLIENT_VERSION = 'iloveimg-wp-watermark.' . Ilove_Img_Wm_Plugin::VERSION`).
 - Direct calls to `api.ilovepdf.com/v1/user` (login and register in `admin/Ilove_Img_Wm_Serializer.php`, account data in `admin/Ilove_Img_Wm_Plugin.php` and `admin/views/account.php`) add `v` themselves.
-- Calls made through the `ilovepdf/iloveimg-php` SDK (watermark tasks) use `Iloveimg::setClientVersion()`. **This method is not in the upstream SDK**: the SDK hardcodes `v` as `php.X.Y.Z`. It is added by `patches/iloveimg-php-client-version.patch`, which [`cweagans/composer-patches`](https://github.com/cweagans/composer-patches) applies on every `composer install` (local and CI). `composer-exit-on-patch-failure` is on, so a build fails if the patch stops applying.
+- Calls made through the `ilovepdf/iloveimg-php` SDK (watermark tasks) use `Iloveimg::setClientVersion()`. **This method is not in the upstream SDK**: the SDK hardcodes `v` as `php.X.Y.Z`. It is added by `patches/iloveimg-php-client-version.patch`, which [`cweagans/composer-patches`](https://github.com/cweagans/composer-patches) applies on every `composer install` (local and CI). `composer-exit-on-patch-failure` is on, so a build fails if the patch stops applying. The bootstrap sets a default, and each Process class re-sets it right before creating a task, because the SDK class (and its static) is shared with sibling iLove plugins when several are active.
 
 When updating `ilovepdf/iloveimg-php` (it is required as `dev-master`, so **any** `composer update` that touches it can move it to a new commit and must be checked):
 
