@@ -70,3 +70,25 @@ This plugin commits `vendor/` in production mode (no dev dependencies in the aut
 
 - **Local development**: run `composer install` to install all dependencies (including dev), then `composer run autoload-dev` to regenerate the autoloader with dev packages included.
 - **Before committing `vendor/`**: run `composer run autoload-prod` (alias for `composer dump-autoload --no-dev`) to strip dev references from the autoloader. The CI guard in `.github/workflows/phpstan.yml` will fail the build if `vendor/` is committed with dev-only entries (e.g. phpstan) still present.
+
+### Plugin version sent to the iLoveIMG API
+
+Every request to the iLoveIMG API carries a `v` parameter that identifies the client as `<plugin-slug>.<plugin-version>`, e.g. `iloveimg-wp-watermark.3.0.0`. It reflects the version of **this plugin** (not of the `iloveimg-php` SDK) and names the project explicitly, so the API can tell which plugin and version is calling. The sibling plugins use the same format with their own slug (`ilovepdf-wp.X.Y.Z`, `iloveimg-wp-compress.X.Y.Z`).
+
+- The value is built in `ilove-img-watermark.php` from `Ilove_Img_Wm_Plugin::VERSION` (`ILOVE_IMG_WM_API_CLIENT_VERSION = 'iloveimg-wp-watermark.' . Ilove_Img_Wm_Plugin::VERSION`).
+- Direct calls to `api.ilovepdf.com/v1/user` (login and register in `admin/Ilove_Img_Wm_Serializer.php`, account data in `admin/Ilove_Img_Wm_Plugin.php` and `admin/views/account.php`) add `v` themselves.
+- Calls made through the `ilovepdf/iloveimg-php` SDK (watermark tasks) use `Iloveimg::setClientVersion()`. **This method is not in the upstream SDK**: the SDK hardcodes `v` as `php.X.Y.Z`. It is added by `patches/iloveimg-php-client-version.patch`, which [`cweagans/composer-patches`](https://github.com/cweagans/composer-patches) applies on every `composer install` (local and CI). `composer-exit-on-patch-failure` is on, so a build fails if the patch stops applying. The bootstrap sets a default, and each Process class re-sets it right before creating a task, because the SDK class (and its static) is shared with sibling iLove plugins when several are active.
+
+When updating `ilovepdf/iloveimg-php` (it is required as `dev-master`, so **any** `composer update` that touches it can move it to a new commit and must be checked):
+
+1. Run `composer update ilovepdf/iloveimg-php` and check the output says `Applying patches for ilovepdf/iloveimg-php`.
+2. If the patch fails, regenerate it against the new SDK version: replace every live `self::VERSION` used as `v` with `self::getClientVersion()` (in `Iloveimg.php` and `ImageTask.php`) and keep the `setClientVersion()` / `getClientVersion()` methods in `Iloveimg.php`.
+3. If the upstream SDK ever ships its own way to set the client version, drop the patch and `cweagans/composer-patches`, and call the upstream method instead.
+
+### Release checklist: version number
+
+On every release, bump the version in all of these places so they match:
+
+- `ilove-img-watermark.php`: the `Version:` header, and `Ilove_Img_Wm_Plugin::VERSION` in `admin/Ilove_Img_Wm_Plugin.php`.
+- `README.txt`: `Version:` and `Stable tag:`, plus a new entry in the changelog.
+- `composer.json`: `version`.

@@ -2,6 +2,7 @@
 namespace Ilove_Img_Wm;
 
 use Iloveimg\WatermarkImageTask;
+use Iloveimg\Iloveimg;
 use Iloveimg\Exceptions\ExtendedException;
 use Iloveimg\Exceptions\UploadException;
 
@@ -201,6 +202,8 @@ class Ilove_Img_Wm_Process {
 
                     if ( in_array( $_size, $_wm_sizes, true ) ) {
 
+                        // The SDK client version is a static shared with sibling iLove plugins: set it right before each task.
+                        Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );
                         $my_task = new WatermarkImageTask( $this->proyect_public, $this->secret_key );
                         $file    = $my_task->addFile( $path_file );
 

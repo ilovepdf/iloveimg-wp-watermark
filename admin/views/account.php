@@ -27,7 +27,7 @@ if ( get_option( 'iloveimg_account' ) ) {
 	$ilove_img_wm_token = $ilove_img_wm_account['token'];
 
 	$ilove_img_wm_response = wp_remote_get(
-        ILOVE_IMG_WM_USER_URL . '/' . $ilove_img_wm_account['id'],
+        add_query_arg( 'v', ILOVE_IMG_WM_API_CLIENT_VERSION, ILOVE_IMG_WM_USER_URL . '/' . $ilove_img_wm_account['id'] ),
 		array(
 			'headers' => array( 'Authorization' => 'Bearer ' . $ilove_img_wm_token ),
 		)

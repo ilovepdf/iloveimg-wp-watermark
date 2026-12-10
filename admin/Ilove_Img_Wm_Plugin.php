@@ -495,7 +495,7 @@ class Ilove_Img_Wm_Plugin {
             if ( ! array_key_exists( 'error', $account ) ) {
                 $token    = $account['token'];
                 $response = wp_remote_get(
-                    ILOVE_IMG_WM_USER_URL . '/' . $account['id'],
+                    add_query_arg( 'v', ILOVE_IMG_WM_API_CLIENT_VERSION, ILOVE_IMG_WM_USER_URL . '/' . $account['id'] ),
                     array(
                         'headers' => array( 'Authorization' => 'Bearer ' . $token ),
                     )
