@@ -2,6 +2,7 @@
 /dev
 /node_modules
 /patches
+/tests
 .distignore
 .gitignore
 CHANGELOG.md
