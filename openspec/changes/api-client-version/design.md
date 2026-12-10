@@ -1,0 +1,53 @@
+# Design: Send the plugin version to the iLoveIMG / iLovePDF APIs
+
+Adapted from `ilovepdf-wp` (`openspec/changes/ia209875-1549-api-client-version/design.md`); the
+decisions AD-1..AD-3 were already reviewed there and are reused as-is.
+
+## Technical approach
+
+```
+ilove-img-watermark.php (after vendor/autoload.php)
+  ILOVE_IMG_WM_API_CLIENT_VERSION = 'iloveimg-wp-watermark.' . Ilove_Img_Wm_Plugin::VERSION
+  Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION )
+
+admin/Ilove_Img_Wm_Serializer.php  login / register   → body  'v' => ILOVE_IMG_WM_API_CLIENT_VERSION
+admin/Ilove_Img_Wm_Plugin.php      account data GET   → add_query_arg( 'v', ..., url )
+admin/views/account.php            account data GET   → add_query_arg( 'v', ..., url )
+vendor iloveimg-php (patched)      Iloveimg / ImageTask → 'v' => self::getClientVersion()
+```
+
+## Architecture decisions
+
+### AD-1: Format `<plugin-slug>.<version>` — `iloveimg-wp-watermark.3.0.0`
+Same format as `ilovepdf-wp.3.1.0` (agreed in review there).
+
+### AD-2: Patch the SDK with `cweagans/composer-patches` (^1.7)
+Same rationale as ilovepdf-wp: `vendor/` is git-ignored and built by CI; subclassing is not viable
+because `self::VERSION` is read in many methods. `composer-exit-on-patch-failure: true`.
+
+### AD-3: Patched SDK keeps its default when unset
+`getClientVersion()` returns `self::VERSION` when `setClientVersion()` was never called / set to null.
+
+### AD-4 (new): Reuse `Ilove_Img_Wm_Plugin::VERSION`
+This plugin already has a version constant; adding `ILOVE_IMG_WM_VERSION` would create one more
+value to keep in sync. The client-version constant is defined after the autoloader, before any hook
+runs, so every consumer sees it.
+
+## Patch contents (`patches/iloveimg-php-client-version.patch`)
+- `src/Iloveimg.php`: `private static $clientVersion = null`, `setClientVersion(?string): void`,
+  `getClientVersion(): string`; `getUpdatedInfo()` uses `self::getClientVersion()`.
+- `src/ImageTask.php`: every live `self::VERSION` used as `v` → `self::getClientVersion()`
+  (start, next, upload, uploadUrl, download, execute, deleteFile, listTasks). The commented-out
+  line is left untouched.
+
+## Files changed
+
+| File | Action |
+|------|--------|
+| `ilove-img-watermark.php` | Modified |
+| `admin/Ilove_Img_Wm_Serializer.php` | Modified |
+| `admin/Ilove_Img_Wm_Plugin.php` | Modified |
+| `admin/views/account.php` | Modified |
+| `composer.json`, `composer.lock` | Modified |
+| `patches/iloveimg-php-client-version.patch` | Created |
+| `README.md`, `.distignore`, `CHANGELOG.md` | Modified |
