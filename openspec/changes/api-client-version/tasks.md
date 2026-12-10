@@ -14,6 +14,7 @@ Branch: `feature/api-client-version` (from `feature/php84-migration`)
 - [x] 2.1 Define `ILOVE_IMG_WM_API_CLIENT_VERSION` in `ilove-img-watermark.php` from `Ilove_Img_Wm_Plugin::VERSION`; call `Iloveimg::setClientVersion()` on load.
 - [x] 2.2 Send `v` in the login and register request bodies (`admin/Ilove_Img_Wm_Serializer.php`).
 - [x] 2.3 Send `v` as a query arg on both account-data GETs (`admin/Ilove_Img_Wm_Plugin.php`, `admin/views/account.php`).
+- [x] 2.4 Call `Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION )` right before each SDK task is created in `admin/Ilove_Img_Wm_Process.php` (Watermark task) (design AD-5: shared static across sibling plugins).
 
 ## 3. Documentation
 
@@ -27,3 +28,4 @@ Branch: `feature/api-client-version` (from `feature/php84-migration`)
 - [x] 4.2 Quality gates: `phpstan`, `phpcs` on changed files.
 - [x] 4.3 Confirm `composer install --no-dev --no-scripts` (release build) still applies the patch.
 - [ ] 4.4 Manual: requests carry `v=iloveimg-wp-watermark.3.0.0` (SDK task + login/register + account data).
+- [x] 4.5 With BOTH plugins active, each plugin's SDK task requests carry its own `v` (compress → `iloveimg-wp-compress.*`, watermark → `iloveimg-wp-watermark.*`).

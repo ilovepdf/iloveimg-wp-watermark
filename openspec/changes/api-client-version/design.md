@@ -33,6 +33,16 @@ This plugin already has a version constant; adding `ILOVE_IMG_WM_VERSION` would 
 value to keep in sync. The client-version constant is defined after the autoloader, before any hook
 runs, so every consumer sees it.
 
+### AD-5 (from manual testing): Set the client version right before each SDK task
+`iloveimg-wp-compress` and `iloveimg-wp-watermark` both ship the patched SDK, but PHP loads the
+`\Iloveimg\Iloveimg` class once, so `$clientVersion` is a single process-wide static. Each plugin's
+bootstrap call overwrites the other's: with both active, the last plugin loaded wins (verified: compress
+SDK calls reported `iloveimg-wp-watermark.3.0.0`). Fix: call
+`Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION )` immediately before every
+`new *ImageTask(...)` in `admin/Ilove_Img_Wm_Process.php` (Watermark task)`. A PHP request runs one task flow at a time, so this is enough.
+The bootstrap call stays as the default for any other SDK use. Alternative rejected: a per-instance
+version in the patch — more robust but diverges further from upstream and must change in both repos.
+
 ## Patch contents (`patches/iloveimg-php-client-version.patch`)
 - `src/Iloveimg.php`: `private static $clientVersion = null`, `setClientVersion(?string): void`,
   `getClientVersion(): string`; `getUpdatedInfo()` uses `self::getClientVersion()`.
@@ -44,6 +54,7 @@ runs, so every consumer sees it.
 
 | File | Action |
 |------|--------|
+| `admin/Ilove_Img_Wm_Process.php` | Modified |
 | `ilove-img-watermark.php` | Modified |
 | `admin/Ilove_Img_Wm_Serializer.php` | Modified |
 | `admin/Ilove_Img_Wm_Plugin.php` | Modified |
