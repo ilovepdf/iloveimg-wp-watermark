@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- **The plugin version is now sent to the iLoveIMG API** as the `v` parameter, in the format
+  `iloveimg-wp-watermark.<version>` (e.g. `iloveimg-wp-watermark.3.0.0`), on SDK requests, on login/register
+  and on the account-data requests. `ilovepdf/iloveimg-php` is patched at install time
+  (`patches/iloveimg-php-client-version.patch`, applied by `cweagans/composer-patches`) to add
+  `Iloveimg::setClientVersion()`.
+
 ### Changed
 - **Text watermarks are now rendered to a PNG and sent as image elements**, because the
   iLoveIMG API's `type=text` watermark element returns `DamagedFile` for every request
