@@ -1,53 +1,34 @@
 <?php
 /**
- * Manual check: every request to the iLoveIMG API must carry the "v" parameter with
- * ILOVE_IMG_WM_API_CLIENT_VERSION (e.g. "iloveimg-wp-watermark.3.0.0").
+ * Manual check: the plugin version "v" (ILOVE_IMG_WM_API_CLIENT_VERSION, e.g.
+ * "iloveimg-wp-watermark.3.0.0") must be sent ONLY where the iLoveIMG API accepts it.
+ *
+ * The API accepts a custom "v" on the register / login / account requests, but NOT on the
+ * SDK processing pipeline: branding "v" on a task is accepted by start/upload/process (200)
+ * and then rejected at download ("We can't serve the download"). So the processing pipeline
+ * must use the SDK-native "v" (Iloveimg::VERSION, e.g. "php.1.2.0"). The static Iloveimg class
+ * is shared with iloveimg-wp-compress, so neither plugin may brand it.
  *
  * Usage, from the WordPress root (e.g. Local's "Open site shell"), with the plugin active:
  *
  *     wp eval-file wp-content/plugins/iloveimg-wp-watermark/tests/manual/verify-api-client-version.php
  *
- * It never calls the real API and does not change site data:
- * - SDK task: the SDK start server is pointed to a throwaway PHP built-in server on 127.0.0.1
- *   that records the request. This same file acts as that server's router.
- * - Register, login, admin notice and account view: a pre_http_request filter records the outgoing
- *   request and aborts it, before the plugin stores anything or redirects. Cached/stored values are
- *   hidden with pre_option_* filters, never deleted or modified.
+ * SDK task check: makes a REAL round-trip to api.iloveimg.com. It runs a full watermark
+ * lifecycle (start -> upload -> process -> download) on a generated PNG, watermarked with a
+ * small image overlay (the API rejects type=text elements with DamagedFile, so the plugin and
+ * this test use a type=image element), using the logged-in account's project keys, forcing the
+ * SDK-native "v" for the whole task, and asserts the real download succeeds. This CONSUMES ONE
+ * watermark task from the account's quota. Nothing is written to the Media Library: the sample
+ * images are temp files read in memory via blob().
  *
- * Not exercised: the real Ilove_Img_Wm_Process::watermark() code path. The plugin re-sets the SDK
- * client version right before each watermark task (the sibling plugin iloveimg-wp-compress shares the
- * static Iloveimg class and overwrites it), but running watermark() takes a queue lock, writes
- * postmeta/options and rewrites image files, so it cannot run here without changing site data.
- * Instead this script (1) simulates the sibling overwrite and shows the SDK then sends the wrong "v",
- * (2) re-sets the version exactly as Process does and checks the SDK sends the right one, and
- * (3) checks in the Process source that the re-set call precedes "new WatermarkImageTask(".
+ * Register, login, admin notice and account view: a pre_http_request filter records the outgoing
+ * request and aborts it before the plugin stores anything or redirects, so these do NOT hit the
+ * real API. Cached/stored values are hidden with pre_option_* filters, never deleted or modified.
  *
  * Exits with code 1 if any check fails.
  *
  * @package Ilove_Img_Wm
  */
-
-// Router mode: running inside the PHP built-in server started by the checks below.
-if ( 'cli-server' === PHP_SAPI ) {
-    $ilove_img_wm_log = getenv( 'ILOVE_IMG_WM_VERIFY_LOG' );
-
-    if ( $ilove_img_wm_log ) {
-        $ilove_img_wm_entry = array(
-            'uri'  => $_SERVER['REQUEST_URI'] ?? '', // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
-            'body' => (string) file_get_contents( 'php://input' ), // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        );
-        file_put_contents( $ilove_img_wm_log, json_encode( $ilove_img_wm_entry ) . "\n", FILE_APPEND ); // phpcs:ignore WordPress.WP.AlternativeFunctions
-    }
-
-    header( 'Content-Type: application/json' );
-    echo json_encode( // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
-        array(
-            'server' => '127.0.0.1',
-            'task'   => 'verify-task',
-        )
-    );
-    return;
-}
 
 if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
     exit( 'Run this file with: wp eval-file <path>' . PHP_EOL );
@@ -55,6 +36,7 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 
 use Ilove_Img_Wm\Ilove_Img_Wm_Plugin;
 use Ilove_Img_Wm\Ilove_Img_Wm_Serializer;
+use Iloveimg\Element;
 use Iloveimg\Iloveimg;
 use Iloveimg\WatermarkImageTask;
 
@@ -155,64 +137,118 @@ function ilove_img_wm_verify_query_v( $request ) {
 }
 
 /**
- * Sends an SDK task start request to a local recording server and returns the "v" it carried.
+ * Reads the active iLoveIMG project keys the same way Ilove_Img_Wm_Process does.
  *
- * @return string|null The "v" value, or null if the request was not recorded.
+ * @return array{0: string, 1: string} [public_key, secret_key]; empty strings if none stored.
  */
-function ilove_img_wm_verify_sdk_start_request() {
-    $log          = (string) tempnam( get_temp_dir(), 'ilove-img-wm-verify' );
-    $port         = wp_rand( 20000, 40000 );
-    $start_server = Iloveimg::getStartServer();
+function ilove_img_wm_verify_project_keys() {
+    if ( get_option( 'iloveimg_proyect' ) ) {
+        $proyect = explode( '#', (string) get_option( 'iloveimg_proyect' ) );
+        return array( $proyect[0] ?? '', $proyect[1] ?? '' );
+    }
 
-    $server = proc_open( // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open -- throwaway local server for the check.
-        array( PHP_BINARY, '-S', '127.0.0.1:' . $port, __FILE__ ),
-        array(
-            1 => array( 'file', '/dev/null', 'w' ),
-            2 => array( 'file', '/dev/null', 'w' ),
-        ),
-        $pipes,
-        null,
-        array( 'ILOVE_IMG_WM_VERIFY_LOG' => $log )
+    if ( get_option( 'iloveimg_account' ) ) {
+        $account = json_decode( (string) get_option( 'iloveimg_account' ), true );
+        if ( isset( $account['projects'][0]['public_key'], $account['projects'][0]['secret_key'] ) ) {
+            return array( $account['projects'][0]['public_key'], $account['projects'][0]['secret_key'] );
+        }
+    }
+
+    return array( '', '' );
+}
+
+/**
+ * Writes a small valid PNG to the given path (GD if available, else a tiny embedded PNG).
+ *
+ * @param string $path Destination file path.
+ */
+function ilove_img_wm_verify_make_sample_png( $path ) {
+    if ( function_exists( 'imagecreatetruecolor' ) ) {
+        $image = imagecreatetruecolor( 200, 200 );
+        imagefilledrectangle( $image, 0, 0, 199, 199, imagecolorallocate( $image, 120, 160, 200 ) );
+        imagepng( $image, $path );
+        imagedestroy( $image );
+        return;
+    }
+
+    // Fallback: a 1x1 PNG, enough for the API to process.
+    file_put_contents( // phpcs:ignore WordPress.WP.AlternativeFunctions
+        $path,
+        base64_decode( 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' ) // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode
+    );
+}
+
+/**
+ * Runs a REAL watermark task against api.iloveimg.com with the logged-in account's keys and
+ * reports the "v" sent plus the outcome of each lifecycle phase. Consumes one task from quota.
+ *
+ * @return array{v: string|null, started: bool, uploaded: bool, processed: bool, downloaded: bool, error: string|null}
+ */
+function ilove_img_wm_verify_sdk_real_task() {
+    $result = array(
+        'v'          => null,
+        'started'    => false,
+        'uploaded'   => false,
+        'processed'  => false,
+        'downloaded' => false,
+        'error'      => null,
     );
 
-    if ( ! is_resource( $server ) ) {
-        ilove_img_wm_verify_out( 'Could not start the local PHP server.', true );
+    list( $public_key, $secret_key ) = ilove_img_wm_verify_project_keys();
+
+    if ( empty( $public_key ) || empty( $secret_key ) ) {
+        $result['error'] = 'No iLoveIMG project keys stored. Log in and select a project before running this check.';
+        return $result;
     }
+
+    $sample  = (string) tempnam( get_temp_dir(), 'ilove-img-wm-verify' ) . '.png';
+    $overlay = (string) tempnam( get_temp_dir(), 'ilove-img-wm-overlay' ) . '.png';
+    ilove_img_wm_verify_make_sample_png( $sample );
+    ilove_img_wm_verify_make_sample_png( $overlay );
+
+    // The static Iloveimg class is shared with the sibling plugin: force the SDK-native "v" for the
+    // whole task (branding any step makes the API reject the download) and restore it afterwards.
+    $branded = Iloveimg::getClientVersion();
+    Iloveimg::setClientVersion( null );
 
     try {
-        // Wait up to ~5s for the server to accept connections.
-        for ( $i = 0; $i < 50; $i++ ) {
-            $socket = @fsockopen( '127.0.0.1', $port ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_fsockopen
-            if ( $socket ) {
-                fclose( $socket ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                break;
-            }
-            usleep( 100000 );
-        }
+        // The constructor starts the task (makeStart = true): this is the real "start" request.
+        $task              = new WatermarkImageTask( $public_key, $secret_key );
+        $result['v']       = Iloveimg::getClientVersion();
+        $result['started'] = ! empty( $task->getTaskId() );
 
-        Iloveimg::setStartServer( 'http://127.0.0.1:' . $port );
+        $task->addFile( $sample );
+        $result['uploaded'] = true;
 
-        // Dummy keys: the request only reaches the local server.
-        new WatermarkImageTask( 'project_public_verify', 'secret_key_verify_' . str_repeat( 'x', 32 ) );
+        // The API returns DamagedFile for every type=text element, so mirror the plugin: upload a
+        // small overlay image and attach it as a type=image element (referenced by server_filename).
+        $overlay_file = $task->addFile( $overlay );
+        $task->addElement(
+            new Element(
+                array(
+                    'type'            => 'image',
+                    'server_filename' => $overlay_file->getServerFilename(),
+                    'gravity'         => 'Center',
+                    'width_percent'   => 33,
+                )
+            )
+        );
+
+        $task->execute();
+        $result['processed'] = true;
+
+        // blob() performs the real download request and returns the bytes without writing to disk.
+        $output               = $task->blob();
+        $result['downloaded'] = is_string( $output ) && '' !== $output;
     } catch ( Exception $e ) {
-        ilove_img_wm_verify_out( 'SDK start request failed: ' . $e->getMessage() );
+        $result['error'] = get_class( $e ) . ': ' . $e->getMessage();
     } finally {
-        Iloveimg::setStartServer( $start_server );
-        proc_terminate( $server );
-        proc_close( $server );
+        Iloveimg::setClientVersion( $branded );
+        wp_delete_file( $sample );
+        wp_delete_file( $overlay );
     }
 
-    $lines = file( $log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
-    wp_delete_file( $log );
-
-    if ( empty( $lines ) ) {
-        return null;
-    }
-
-    $entry = json_decode( $lines[0], true );
-    parse_str( $entry['body'], $body );
-
-    return isset( $body['v'] ) ? (string) $body['v'] : null;
+    return $result;
 }
 
 $ilove_img_wm_expected = 'iloveimg-wp-watermark.' . Ilove_Img_Wm_Plugin::VERSION;
@@ -234,28 +270,32 @@ if ( file_exists( $ilove_img_wm_plugin . '/README.txt' ) ) {
 
 $ilove_img_wm_results[] = ilove_img_wm_verify_check( 'ILOVE_IMG_WM_API_CLIENT_VERSION', ILOVE_IMG_WM_API_CLIENT_VERSION, $ilove_img_wm_expected );
 
-// 2. SDK patch applied and client version set (without the patch, getClientVersion() does not exist).
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Iloveimg::getClientVersion()', Iloveimg::getClientVersion(), $ilove_img_wm_expected );
+// 2. The shared static is NOT branded at rest: getClientVersion() falls back to the SDK-native value.
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Iloveimg::getClientVersion() (native, unbranded)', Iloveimg::getClientVersion(), Iloveimg::VERSION );
 
-// 3. SDK task request on the wire.
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK task start request "v"', ilove_img_wm_verify_sdk_start_request(), $ilove_img_wm_expected );
+// 3. SDK task against the REAL iLoveIMG API (consumes one watermark task from the account quota).
+// The whole processing pipeline must use the SDK-native "v" or the API refuses the download.
+$ilove_img_wm_task = ilove_img_wm_verify_sdk_real_task();
 
-// 4. The sibling plugin (iloveimg-wp-compress) shares the static SDK class: simulate its overwrite,
-// then re-set the version the way Ilove_Img_Wm_Process::watermark() does before each task.
-Iloveimg::setClientVersion( 'some-other-plugin.0.0.0' );
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK "v" after a sibling plugin overwrites it (shows why the re-set is needed)', ilove_img_wm_verify_sdk_start_request(), 'some-other-plugin.0.0.0' );
+if ( null !== $ilove_img_wm_task['error'] ) {
+    ilove_img_wm_verify_out( 'Real SDK task error: ' . $ilove_img_wm_task['error'] );
+}
 
-Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK "v" after re-setting ILOVE_IMG_WM_API_CLIENT_VERSION', ilove_img_wm_verify_sdk_start_request(), $ilove_img_wm_expected );
+ilove_img_wm_verify_out(
+    sprintf(
+        'Real task lifecycle: start=%s upload=%s process=%s download=%s',
+        $ilove_img_wm_task['started'] ? 'OK' : 'FAIL',
+        $ilove_img_wm_task['uploaded'] ? 'OK' : 'FAIL',
+        $ilove_img_wm_task['processed'] ? 'OK' : 'FAIL',
+        $ilove_img_wm_task['downloaded'] ? 'OK' : 'FAIL'
+    )
+);
+ilove_img_wm_verify_out( 'Task "v" used (native across the whole lifecycle): ' . var_export( $ilove_img_wm_task['v'], true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
 
-$ilove_img_wm_process   = (string) file_get_contents( $ilove_img_wm_plugin . '/admin/Ilove_Img_Wm_Process.php' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-$ilove_img_wm_reset_pos = strpos( $ilove_img_wm_process, 'Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );' );
-$ilove_img_wm_task_pos  = strpos( $ilove_img_wm_process, 'new WatermarkImageTask(' );
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Process source re-sets the client version before "new WatermarkImageTask("', false !== $ilove_img_wm_reset_pos && false !== $ilove_img_wm_task_pos && $ilove_img_wm_reset_pos < $ilove_img_wm_task_pos, true );
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK task "v" is the SDK-native value', $ilove_img_wm_task['v'], Iloveimg::VERSION );
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Real task downloaded with native "v"', $ilove_img_wm_task['downloaded'], true );
 
-ilove_img_wm_verify_out( '[SKIP] Ilove_Img_Wm_Process::watermark() is not run (it writes postmeta/options and image files); see the file header.' );
-
-// 5. Plugin requests to the user API. They require an administrator.
+// 4. Plugin requests to the user API. They require an administrator.
 $ilove_img_wm_admins = get_users(
     array(
         'role'   => 'administrator',
@@ -337,7 +377,9 @@ $ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Site option "iloveimg_firs
 ilove_img_wm_verify_out( '' );
 
 if ( in_array( false, $ilove_img_wm_results, true ) ) {
-    ilove_img_wm_verify_out( 'FAILED: some requests do not carry the expected "v" parameter.', true );
+    ilove_img_wm_verify_out( 'FAILED: some checks did not match the expected "v" split.', true );
 }
 
-ilove_img_wm_verify_out( 'SUCCESS: all requests carry v=' . $ilove_img_wm_expected );
+ilove_img_wm_verify_out( 'SUCCESS: "v" is split correctly:' );
+ilove_img_wm_verify_out( '  - register / login / account requests carry v=' . $ilove_img_wm_expected );
+ilove_img_wm_verify_out( '  - SDK processing tasks (start/upload/process/download) carry the SDK-native v=' . Iloveimg::VERSION );

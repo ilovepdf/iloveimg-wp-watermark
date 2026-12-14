@@ -71,14 +71,17 @@ use Ilove_Img_Wm\Ilove_Img_Wm_Serializer;
 use Ilove_Img_Wm\Ilove_Img_Wm_Submenu;
 use Ilove_Img_Wm\Ilove_Img_Wm_Submenu_Page;
 use Ilove_Img_Wm\Ilove_Img_Wm_I18n;
-use Iloveimg\Iloveimg;
 
-// Client identifier sent as the "v" parameter on every iLoveIMG API request, so the API can tell
-// which plugin and version is calling. Ilove_Img_Wm_Plugin::VERSION is the single source of truth.
+// Client identifier for the "v" parameter, reported ONLY on the register/login/account requests
+// (see Ilove_Img_Wm_Serializer and the account views), which the iLoveIMG API accepts.
+// Ilove_Img_Wm_Plugin::VERSION is the single source of truth.
 define( 'ILOVE_IMG_WM_API_CLIENT_VERSION', 'iloveimg-wp-watermark.' . Ilove_Img_Wm_Plugin::VERSION );
 
-// setClientVersion() is not in the upstream SDK: it is added by patches/iloveimg-php-client-version.patch.
-Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );
+// NOTE: we deliberately do NOT call Iloveimg::setClientVersion() here. The SDK processing pipeline
+// (start/upload/process/download) must keep the SDK-native "v" (Iloveimg::VERSION, e.g. php.1.2.0):
+// branding "v" on a task is accepted by start/upload/process (200) but then rejected at download
+// ("We can't serve the download"). The static Iloveimg class is shared with iloveimg-wp-compress,
+// so neither plugin may brand it.
 
 /**
  * Initialize admin settings
