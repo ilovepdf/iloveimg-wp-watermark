@@ -202,8 +202,8 @@ class Ilove_Img_Wm_Process {
 
                     if ( in_array( $_size, $_wm_sizes, true ) ) {
 
-                        // The SDK client version is a static shared with sibling iLove plugins: set it right before each task.
-                        Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );
+                        // iLoveIMG binds "v" to the task at start and rejects any plugin-branded value across the task lifecycle (download 400), so force the SDK native "v". Plugin version is reported on login/register/account requests instead.
+                        Iloveimg::setClientVersion( null );
                         $my_task = new WatermarkImageTask( $this->proyect_public, $this->secret_key );
                         $file    = $my_task->addFile( $path_file );
 
