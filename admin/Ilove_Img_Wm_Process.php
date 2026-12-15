@@ -508,11 +508,18 @@ class Ilove_Img_Wm_Process {
      * Rotation is baked only when GD can do it; in that case the element's own `rotation` is
      * zeroed in $params so the API doesn't rotate a second time.
      *
-     * @param Ilove_Img_Wm_Overlay $overlay    The overlay builder.
-     * @param \GdImage             $img        The unstyled overlay (consumed).
-     * @param array                $params     The element parameters (rotation is zeroed when baked).
+     * When rotation is baked the styled image's bounding box changes shape (a portrait image
+     * becomes landscape and vice versa). The iLoveIMG API sizes a type=image overlay so its
+     * bounding-box WIDTH equals width_percent% of the target image width, so after baking we
+     * compensate width_percent to keep the overlay's LONG edge at the intended percentage
+     * regardless of the rotation angle.
+     *
+     * @param Ilove_Img_Wm_Overlay $overlay      The overlay builder.
+     * @param \GdImage             $img          The unstyled overlay (consumed).
+     * @param array                $params       The element parameters (rotation is zeroed when baked;
+     *                                           width_percent is compensated for the baked bounding box).
      * @param int                  $target_width Width in pixels to scale the overlay to (0 = keep its current size).
-     * @param int                  $opacity    Opacity from 1 to 100.
+     * @param int                  $opacity      Opacity from 1 to 100.
      *
      * @throws \RuntimeException When the PNG cannot be written.
      *
@@ -523,7 +530,17 @@ class Ilove_Img_Wm_Process {
     private function style_overlay( Ilove_Img_Wm_Overlay $overlay, \GdImage $img, array &$params, int $target_width, int $opacity ): string {
         $bake_rotation = $overlay->can_rotate();
 
-        $png = $overlay->save_png( $overlay->style( $img, $target_width, $bake_rotation ? $params['rotation'] : 0, $opacity ) );
+        $styled = $overlay->style( $img, $target_width, $bake_rotation ? $params['rotation'] : 0, $opacity );
+
+        // The iLoveIMG API sizes the overlay so its bounding-box WIDTH equals width_percent% of the image
+        // width. Rotation is baked into the overlay here, which changes that bounding box's aspect ratio, so
+        // compensate width_percent against the baked dims to keep the overlay's LONG edge at the intended
+        // percentage of the image width at any rotation angle (upright or rotated).
+        $bbox_w                  = imagesx( $styled );
+        $bbox_h                  = imagesy( $styled );
+        $params['width_percent'] = max( 1, (int) round( $params['width_percent'] * $bbox_w / max( $bbox_w, $bbox_h ) ) );
+
+        $png = $overlay->save_png( $styled );
 
         if ( $bake_rotation ) {
             $params['rotation'] = 0; // Already applied to the pixels; don't rotate twice.
