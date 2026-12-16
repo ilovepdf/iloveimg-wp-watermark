@@ -308,11 +308,11 @@ if ( ! function_exists( 'imagecreatetruecolor' ) ) {
 // Resolve mode: pre (default) or post.
 //
 // Precedence (highest to lowest):
-//   1. Env var ILOVE_WM_MODE=pre|post        (works in all runners)
-//   2. Positional arg via $args array         (wp eval-file <file> post)
-//   3. --mode=pre|post in $_SERVER['argv']    (harmless fallback for other runners;
-//      does NOT work under wp eval-file — WP-CLI rejects unknown --flags before
-//      the script runs with "unknown --mode parameter")
+// 1. Env var ILOVE_WM_MODE=pre|post        (works in all runners)
+// 2. Positional arg via $args array         (wp eval-file <file> post)
+// 3. --mode=pre|post in $_SERVER['argv']    (harmless fallback for other runners;
+// does NOT work under wp eval-file — WP-CLI rejects unknown --flags before
+// the script runs with "unknown --mode parameter")
 // ---------------------------------------------------------------------------
 
 $ilove_img_wm_mode = 'pre';
