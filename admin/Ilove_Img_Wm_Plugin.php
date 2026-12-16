@@ -58,6 +58,9 @@ class Ilove_Img_Wm_Plugin {
 	 */
     public function __construct() {
         add_action( 'admin_init', array( $this, 'admin_init' ) );
+        // Register in all contexts (REST, CLI, cron) — not just admin. Priority 10 ensures
+        // watermark runs before compress (priority 11) on the shared hook.
+        add_filter( 'wp_generate_attachment_metadata', array( $this, 'process_attachment' ), 10, 2 );
     }
 
     /**
@@ -81,7 +84,6 @@ class Ilove_Img_Wm_Plugin {
         add_action( 'wp_ajax_ilove_img_wm_clear_backup', array( $this, 'ilove_img_wm_clear_backup' ) );
         add_action( 'wp_ajax_ilove_img_wm_library_is_watermarked', array( $this, 'ilove_img_wm_library_is_watermarked' ) );
         add_action( 'wp_ajax_ilove_img_wm_library_set_watermark_image', array( $this, 'ilove_img_wm_library_set_watermark_image' ) );
-        add_filter( 'wp_generate_attachment_metadata', array( $this, 'process_attachment' ), 10, 2 );
         add_filter( 'bulk_actions-upload', array( $this, 'add_bulk_watermark_action' ) );
         add_filter( 'handle_bulk_actions-upload', array( $this, 'handle_bulk_watermark_action' ), 10, 3 );
         add_filter( 'query_vars', array( $this, 'add_iloveimgwm_custom_query_vars' ) );
@@ -382,7 +384,19 @@ class Ilove_Img_Wm_Plugin {
     public function process_attachment( $metadata, $attachment_id ) {
         $file = get_post( $attachment_id );
 
+        if ( ! $file instanceof \WP_Post ) {
+            return $metadata;
+        }
+
         if ( ! in_array( $file->post_mime_type, self::$accepted_file_format, true ) ) {
+            return $metadata;
+        }
+
+        // Idempotency guard: wp_generate_attachment_metadata can fire multiple times during the
+        // client-side create→sideload→finalize upload flow (WP 5.7+). If this attachment was
+        // already auto-dispatched within the last 120s, make this a FULL no-op — do not reset the
+        // status (which would clobber an in-flight or finished job) and do not re-dispatch.
+        if ( get_transient( 'iloveimg_wm_autodispatch_' . $attachment_id ) ) {
             return $metadata;
         }
 
@@ -397,6 +411,10 @@ class Ilove_Img_Wm_Plugin {
         // is now the single source of truth. is_watermark_image() / iloveimg_options_is_watermark_image
         // are left in place (used by the preview flow) but no longer drive auto-processing.
         if ( (int) Ilove_Img_Wm_Resources::is_auto_watermark() === 1 && Ilove_Img_Wm_Resources::is_loggued() && (int) Ilove_Img_Wm_Resources::is_activated() === 1 && ! in_array( $attachment_id, $images_restore, true ) ) {
+            // Mark this attachment as auto-dispatched so duplicate metadata fires (handled by
+            // the full no-op guard at the top of this method) do not dispatch again.
+            set_transient( 'iloveimg_wm_autodispatch_' . $attachment_id, 1, 120 );
+
             wp_update_attachment_metadata( $attachment_id, $metadata );
             $this->async_watermark( $attachment_id );
         }

@@ -15,11 +15,13 @@ import { initBulkWatermarkQueue } from './bulk';
         case 'upload-php':
             $(document).on('click', 'button.iloveimg-watermark', watermarkImage);
 
-            // Check watermarking status — silent=true so page-load pollers never
-            // emit per-file notices (prevents notice-race RC2).
+            // Check watermarking status. Per-file success notices are de-duplicated by the
+            // shared `notifiedIds` Set in watermark/index.js (same mechanism the compress
+            // plugin uses), so page-load pollers emit the success notice on a single
+            // auto-upload without re-introducing the bulk notice-race.
             $('.iloveimg_watermarking').each(function (index, element) {
                 timesIntervals['ref_' + index] = setInterval(function () {
-                    statusWatermark(element, index, timesIntervals, true);
+                    statusWatermark(element, index, timesIntervals, false);
                 }, 1000);
             });
 
@@ -30,11 +32,13 @@ import { initBulkWatermarkQueue } from './bulk';
             $(document).on('click', 'button.iloveimg-watermark', watermarkImage);
             $(document).on('click', 'button#iloveimg_watermarkall', watermarkAll);
 
-            // Check watermarking status — silent=true so page-load pollers never
-            // emit per-file notices (prevents notice-race RC2).
+            // Check watermarking status. Per-file success notices are de-duplicated by the
+            // shared `notifiedIds` Set in watermark/index.js (same mechanism the compress
+            // plugin uses), so page-load pollers emit the success notice on a single
+            // auto-upload without re-introducing the bulk notice-race.
             $('.iloveimg_watermarking').each(function (index, element) {
                 timesIntervals['ref_' + index] = setInterval(function () {
-                    statusWatermark(element, index, timesIntervals, true);
+                    statusWatermark(element, index, timesIntervals, false);
                 }, 1000);
             });
 
@@ -46,11 +50,13 @@ import { initBulkWatermarkQueue } from './bulk';
             $(document).on('click', 'button.iloveimg-watermark', watermarkImage);
             $(document).on('click', 'button#iloveimg_watermarkall', watermarkAll);
 
-            // Check watermarking status — silent=true so page-load pollers never
-            // emit per-file notices (prevents notice-race RC2).
+            // Check watermarking status. Per-file success notices are de-duplicated by the
+            // shared `notifiedIds` Set in watermark/index.js (same mechanism the compress
+            // plugin uses), so page-load pollers emit the success notice on a single
+            // auto-upload without re-introducing the bulk notice-race.
             $('.iloveimg_watermarking').each(function (index, element) {
                 timesIntervals['ref_' + index] = setInterval(function () {
-                    statusWatermark(element, index, timesIntervals, true);
+                    statusWatermark(element, index, timesIntervals, false);
                 }, 1000);
             });
             break;
