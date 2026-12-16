@@ -144,7 +144,7 @@ function ilove_img_wm_verify_query_v( $request ) {
 function ilove_img_wm_verify_project_keys() {
     if ( get_option( 'iloveimg_proyect' ) ) {
         $proyect = explode( '#', (string) get_option( 'iloveimg_proyect' ) );
-        return array( $proyect[0] ?? '', $proyect[1] ?? '' );
+        return array( $proyect[0], $proyect[1] ?? '' );
     }
 
     if ( get_option( 'iloveimg_account' ) ) {
@@ -224,6 +224,7 @@ function ilove_img_wm_verify_sdk_real_task() {
         // small overlay image and attach it as a type=image element (referenced by server_filename).
         $overlay_file = $task->addFile( $overlay );
         $task->addElement(
+            // @phpstan-ignore-next-line argument.type -- SDK addElement() stub types $element as null; passing a real Element is correct usage in this manual test
             new Element(
                 array(
                     'type'            => 'image',
