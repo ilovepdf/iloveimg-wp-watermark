@@ -25,3 +25,10 @@
   first, then common system paths (Linux DejaVu/Liberation, Windows arial/times/cour, macOS),
   then falls back to GD's built-in bitmapped font so text always renders without a fatal.
   Font binary files are added separately; see `admin/fonts/README.md`.
+
+### Fixed
+- **Images now refresh right after a watermark or Restore (IA209875-1562)**: image URLs shown in
+  wp-admin carry an `iloveimg_v=<mtime>-<size>` parameter (derived from the file's modification time and
+  size), so browsers load the new file instead of a stale cached copy, and the row thumbnail updates in place after an AJAX watermark.
+- **The Restore button now works on rows updated in-page**, without reloading the page.
+- **Watermarking now accepts versioned image URLs** (with a query string) when resolving the source file.

@@ -10,6 +10,11 @@
  * isDoneFragment() and the `class="thickbox iloveimg_sizes_watermarked"` anchor
  * emitted by Ilove_Img_Wm_Resources::render_watermark_details(). Never rename
  * on one side only.
+ *
+ * CONTRACT: done fragments carry a hidden `.iloveimg-wm-image-urls` span whose
+ * `data-iloveimg-wm-image-urls` attribute is a JSON map of
+ * `{ "<url without ?#>": "<url>?iloveimg_v=<mtime>-<size>" }`. applyFragment() uses it
+ * to cache-bust the row's thumbnails (see refreshRowImages()).
  */
 
 /**
@@ -33,6 +38,59 @@ export function isDoneFragment( html ) {
  */
 export function applyFragment( $td, html ) {
     $td.html( html );
+    refreshRowImages( $td, html );
+}
+
+/**
+ * Rewrite the row's thumbnail URLs to their cache-busted versions.
+ *
+ * Reads the hidden <span class="iloveimg-wm-image-urls"
+ *   data-iloveimg-wm-image-urls='{"<url without ?#>":"<url>?iloveimg_v=<mtime>-<size>"}'>
+ * emitted inside DONE fragments. Every <img> in the row whose `src` (or any
+ * `srcset` candidate), minus query/hash, is a key of that map is rewritten to
+ * the mapped URL. Fragments without the span (failure/poll) are a no-op.
+ *
+ * @param {jQuery} $td  The status table cell that was just updated.
+ * @param {string} html The HTML fragment returned by the AJAX endpoint.
+ */
+function refreshRowImages( $td, html ) {
+    var $span = jQuery( '<div>' ).html( html ).find( '.iloveimg-wm-image-urls' );
+    if ( ! $span.length ) {
+        return;
+    }
+
+    var map;
+    try {
+        map = JSON.parse( $span.attr( 'data-iloveimg-wm-image-urls' ) );
+    } catch ( error ) {
+        console.error( 'iloveimg-watermark: invalid image URL map', error );
+        return;
+    }
+    if ( ! map || typeof map !== 'object' ) {
+        return;
+    }
+
+    var rewrite = function ( url ) {
+        var key = url.split( /[?#]/ )[0];
+        return Object.prototype.hasOwnProperty.call( map, key ) ? map[ key ] : url;
+    };
+
+    $td.closest( 'tr' ).find( 'img' ).each( function () {
+        var img = this;
+        var src = img.getAttribute( 'src' );
+        if ( src ) {
+            img.setAttribute( 'src', rewrite( src ) );
+        }
+        var srcset = img.getAttribute( 'srcset' );
+        if ( srcset ) {
+            var candidates = srcset.split( /,\s+/ ).map( function ( candidate ) {
+                var parts = candidate.trim().split( /\s+/ );
+                parts[0] = rewrite( parts[0] );
+                return parts.join( ' ' );
+            } );
+            img.setAttribute( 'srcset', candidates.join( ', ' ) );
+        }
+    } );
 }
 
 /**

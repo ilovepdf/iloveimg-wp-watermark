@@ -325,8 +325,10 @@ class Ilove_Img_Wm_Process {
     /**
      * Resolve an attachment image URL to an absolute filesystem path.
      *
-     * Uses wp_upload_dir() which is correct in both sync and async (admin-ajax)
+     * Uses the uploads dir, which is correct in both sync and async (admin-ajax)
      * contexts, unlike $_SERVER['DOCUMENT_ROOT'] which may be absent in async requests.
+     * The scheme, query string (e.g. the ?iloveimg_v= version), fragment and
+     * percent-encoding are ignored.
      *
      * @param string $image_url The public URL of the attachment image.
      *
@@ -335,11 +337,7 @@ class Ilove_Img_Wm_Process {
      * @since 3.0.0
      */
     private function resolve_source_path( string $image_url ): string {
-        $uploads = wp_upload_dir();
-        if ( false === strpos( $image_url, $uploads['baseurl'] ) ) {
-            return '';
-        }
-        return str_replace( $uploads['baseurl'], $uploads['basedir'], $image_url );
+        return Ilove_Img_Wm_Resources::get_upload_path_from_url( $image_url );
     }
 
     /**
@@ -358,24 +356,13 @@ class Ilove_Img_Wm_Process {
      */
     private function resolve_overlay_path( string $image_url ): string {
 
-        // 1. Exact match, as for attachments.
+        // 1. Same URL in uploads, ignoring scheme, query string, fragment and percent-encoding.
         $path = $this->resolve_source_path( $image_url );
         if ( $this->is_valid_source_file( $path ) ) {
             return $path;
         }
 
-        // 2. Same URL ignoring scheme, query string, fragment and percent-encoding.
-        $uploads = wp_upload_dir();
-        $url     = rawurldecode( (string) strtok( (string) preg_replace( '#^https?:#i', '', $image_url ), '?#' ) );
-        $baseurl = (string) preg_replace( '#^https?:#i', '', $uploads['baseurl'] );
-        if ( 0 === strpos( $url, $baseurl ) ) {
-            $path = $uploads['basedir'] . substr( $url, strlen( $baseurl ) );
-            if ( $this->is_valid_source_file( $path ) ) {
-                return $path;
-            }
-        }
-
-        // 3. Ask WordPress which attachment owns the URL (also handles size variants).
+        // 2. Ask WordPress which attachment owns the URL (also handles size variants).
         $attachment_id = attachment_url_to_postid( $image_url );
         $file          = $attachment_id ? get_attached_file( $attachment_id ) : false;
 
