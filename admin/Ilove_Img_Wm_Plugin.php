@@ -90,11 +90,94 @@ class Ilove_Img_Wm_Plugin {
         add_action( 'attachment_submitbox_misc_actions', array( $this, 'show_media_info' ) );
         add_action( 'delete_attachment', array( $this, 'cleanup_on_delete' ) );
 
+        $this->register_image_version_filters();
+
         if ( ! self::check_iloveimg_plugins_is_activated() ) {
             add_action( 'admin_notices', array( $this, 'show_notices' ) );
         }
 
         add_thickbox();
+    }
+
+    /**
+     * Version the image URLs rendered in wp-admin so a watermark or Restore shows at once.
+     *
+     * Only called from admin_init (and the manual probe), so front-end URLs are untouched.
+     *
+     * @since 3.0.0
+     *
+     * @return void
+     */
+    public function register_image_version_filters(): void {
+        add_filter( 'wp_get_attachment_image_src', array( $this, 'version_attachment_image_src' ), 10, 1 );
+        add_filter( 'wp_calculate_image_srcset', array( $this, 'version_image_srcset' ), 10, 1 );
+        add_filter( 'wp_prepare_attachment_for_js', array( $this, 'version_attachment_for_js' ), 10, 1 );
+    }
+
+    /**
+     * Add the file version to the URL returned by wp_get_attachment_image_src().
+     *
+     * @since 3.0.0
+     *
+     * @param array|false $image Array of image data (url, width, height, is_intermediate), or false.
+     *
+     * @return array|false The image data with a versioned URL, or the input unchanged.
+     */
+    public function version_attachment_image_src( $image ) {
+        if ( is_array( $image ) && isset( $image[0] ) && is_string( $image[0] ) && '' !== $image[0] ) {
+            $image[0] = Ilove_Img_Wm_Resources::add_version_to_url( $image[0] );
+        }
+
+        return $image;
+    }
+
+    /**
+     * Add the file version to every srcset candidate URL.
+     *
+     * @since 3.0.0
+     *
+     * @param mixed $sources The srcset sources keyed by width descriptor; other filters may pass a non-array.
+     *
+     * @return mixed The sources with versioned URLs, or the input unchanged.
+     */
+    public function version_image_srcset( $sources ) {
+        if ( ! is_array( $sources ) ) {
+            return $sources;
+        }
+
+        foreach ( $sources as $key => $source ) {
+            if ( is_array( $source ) && isset( $source['url'] ) && is_string( $source['url'] ) ) {
+                $sources[ $key ]['url'] = Ilove_Img_Wm_Resources::add_version_to_url( $source['url'] );
+            }
+        }
+
+        return $sources;
+    }
+
+    /**
+     * Add the file version to the size URLs sent to the media grid and modal.
+     *
+     * The top-level "url" stays unversioned: it is the "File URL" field, and the settings
+     * watermark-image picker saves it.
+     *
+     * @since 3.0.0
+     *
+     * @param mixed $response The attachment data prepared for JavaScript; other filters may pass a non-array.
+     *
+     * @return mixed The attachment data with versioned size URLs, or the input unchanged.
+     */
+    public function version_attachment_for_js( $response ) {
+        if ( ! is_array( $response ) || empty( $response['sizes'] ) || ! is_array( $response['sizes'] ) ) {
+            return $response;
+        }
+
+        foreach ( $response['sizes'] as $size => $data ) {
+            if ( is_array( $data ) && isset( $data['url'] ) && is_string( $data['url'] ) ) {
+                $response['sizes'][ $size ]['url'] = Ilove_Img_Wm_Resources::add_version_to_url( $data['url'] );
+            }
+        }
+
+        return $response;
     }
 
     /**
@@ -207,8 +290,7 @@ class Ilove_Img_Wm_Plugin {
         $images = $ilove->watermark( $attachment_id );
 
         if ( ! $images['error'] ) {
-            Ilove_Img_Wm_Resources::render_watermark_details( $attachment_id );
-            Ilove_Img_Wm_Resources::render_overview_counts();
+            Ilove_Img_Wm_Resources::render_watermark_done_fragment( $attachment_id );
         } else {
             $current_status = (int) get_post_meta( $attachment_id, 'iloveimg_status_watermark', true );
             if ( 1 === $current_status || 3 === $current_status ) {
@@ -291,7 +373,7 @@ class Ilove_Img_Wm_Plugin {
      *  - Status 1 or 3 but stale (timed out or no timestamp), reset to 0 by reset_if_stale():
      *    falls through to the status-0 branch → HTTP 200, non-empty body with re-rendered button
      *    so the row recovers without a manual page reload.
-     *  - Status 2 (done): HTTP 200, non-empty render_watermark_details() fragment.
+     *  - Status 2 (done): HTTP 200, non-empty render_watermark_done_fragment() fragment.
      *  - Status 0 (idle/failed): HTTP 200, non-empty message + re-rendered clickable button.
      *
      * Stuck-status pitfall: without reset_if_stale(), a row whose worker crashed before
@@ -327,9 +409,8 @@ class Ilove_Img_Wm_Plugin {
             // wp_die with 'response' survives the handler and reaches the client correctly.
             wp_die( '', '', array( 'response' => 202 ) );
         } elseif ( 2 === $status_watermark ) {
-            // Completed: return the detail fragment so JS can replace the cell in place.
-            Ilove_Img_Wm_Resources::render_watermark_details( $attachment_id );
-            Ilove_Img_Wm_Resources::render_overview_counts();
+            // Completed: return the done fragment so JS can replace the cell in place.
+            Ilove_Img_Wm_Resources::render_watermark_done_fragment( $attachment_id );
         } else {
             // Status 0 — either never processed, failed, or just reset from a stale 1/3.
             // Return a non-empty fragment so JS can update the cell and show a notice.
