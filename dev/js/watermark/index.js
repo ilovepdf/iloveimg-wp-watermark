@@ -217,7 +217,10 @@ export function statusWatermark( element, index, timesIntervals, silent ) {
                             }
                         }
                     } else if ( ! silent ) {
-                        showAdminNotice( failedMsg, 'error' );
+                        if ( ! notifiedIds.has( pollId ) ) {
+                            notifiedIds.add( pollId );
+                            showAdminNotice( failedMsg, 'error' );
+                        }
                     }
                 }
             }
@@ -243,7 +246,10 @@ export function statusWatermark( element, index, timesIntervals, silent ) {
                 // Hide spinner (class coupling mirrors the img class set in get_status_of_column()).
                 container.find( '.iloveimg-spinner' ).hide();
                 if ( ! silent ) {
-                    showAdminNotice( failedMsg, 'error' );
+                    if ( ! notifiedIds.has( pollId ) ) {
+                        notifiedIds.add( pollId );
+                        showAdminNotice( failedMsg, 'error' );
+                    }
                 }
             }
 
