@@ -18,7 +18,7 @@ class Ilove_Img_Wm_Plugin {
 	 * @access   public
 	 * @var      string    VERSION    The current version of the plugin.
 	 */
-    const VERSION = '2.3.1';
+    const VERSION = '3.0.0';
 
     /**
 	 * The unique identifier of this plugin.
@@ -58,6 +58,9 @@ class Ilove_Img_Wm_Plugin {
 	 */
     public function __construct() {
         add_action( 'admin_init', array( $this, 'admin_init' ) );
+        // Register in all contexts (REST, CLI, cron) — not just admin. Priority 10 ensures
+        // watermark runs before compress (priority 11) on the shared hook.
+        add_filter( 'wp_generate_attachment_metadata', array( $this, 'process_attachment' ), 10, 2 );
     }
 
     /**
@@ -81,17 +84,116 @@ class Ilove_Img_Wm_Plugin {
         add_action( 'wp_ajax_ilove_img_wm_clear_backup', array( $this, 'ilove_img_wm_clear_backup' ) );
         add_action( 'wp_ajax_ilove_img_wm_library_is_watermarked', array( $this, 'ilove_img_wm_library_is_watermarked' ) );
         add_action( 'wp_ajax_ilove_img_wm_library_set_watermark_image', array( $this, 'ilove_img_wm_library_set_watermark_image' ) );
-        add_filter( 'wp_generate_attachment_metadata', array( $this, 'process_attachment' ), 10, 2 );
         add_filter( 'bulk_actions-upload', array( $this, 'add_bulk_watermark_action' ) );
         add_filter( 'handle_bulk_actions-upload', array( $this, 'handle_bulk_watermark_action' ), 10, 3 );
         add_filter( 'query_vars', array( $this, 'add_iloveimgwm_custom_query_vars' ) );
         add_action( 'attachment_submitbox_misc_actions', array( $this, 'show_media_info' ) );
+        add_action( 'delete_attachment', array( $this, 'cleanup_on_delete' ) );
+
+        $this->register_image_version_filters();
 
         if ( ! self::check_iloveimg_plugins_is_activated() ) {
             add_action( 'admin_notices', array( $this, 'show_notices' ) );
         }
 
         add_thickbox();
+    }
+
+    /**
+     * Version the image URLs rendered in wp-admin so a watermark or Restore shows at once.
+     *
+     * Only called from admin_init (and the manual probe), so front-end URLs are untouched.
+     *
+     * @since 3.0.0
+     *
+     * @return void
+     */
+    public function register_image_version_filters(): void {
+        add_filter( 'wp_get_attachment_image_src', array( $this, 'version_attachment_image_src' ), 10, 1 );
+        add_filter( 'wp_calculate_image_srcset', array( $this, 'version_image_srcset' ), 10, 1 );
+        add_filter( 'wp_prepare_attachment_for_js', array( $this, 'version_attachment_for_js' ), 10, 1 );
+    }
+
+    /**
+     * Add the file version to the URL returned by wp_get_attachment_image_src().
+     *
+     * @since 3.0.0
+     *
+     * @param array|false $image Array of image data (url, width, height, is_intermediate), or false.
+     *
+     * @return array|false The image data with a versioned URL, or the input unchanged.
+     */
+    public function version_attachment_image_src( $image ) {
+        if ( is_array( $image ) && isset( $image[0] ) && is_string( $image[0] ) && '' !== $image[0] ) {
+            $image[0] = Ilove_Img_Wm_Resources::add_version_to_url( $image[0] );
+        }
+
+        return $image;
+    }
+
+    /**
+     * Add the file version to every srcset candidate URL.
+     *
+     * @since 3.0.0
+     *
+     * @param mixed $sources The srcset sources keyed by width descriptor; other filters may pass a non-array.
+     *
+     * @return mixed The sources with versioned URLs, or the input unchanged.
+     */
+    public function version_image_srcset( $sources ) {
+        if ( ! is_array( $sources ) ) {
+            return $sources;
+        }
+
+        foreach ( $sources as $key => $source ) {
+            if ( is_array( $source ) && isset( $source['url'] ) && is_string( $source['url'] ) ) {
+                $sources[ $key ]['url'] = Ilove_Img_Wm_Resources::add_version_to_url( $source['url'] );
+            }
+        }
+
+        return $sources;
+    }
+
+    /**
+     * Add the file version to the size URLs sent to the media grid and modal.
+     *
+     * The top-level "url" stays unversioned: it is the "File URL" field, and the settings
+     * watermark-image picker saves it.
+     *
+     * @since 3.0.0
+     *
+     * @param mixed $response The attachment data prepared for JavaScript; other filters may pass a non-array.
+     *
+     * @return mixed The attachment data with versioned size URLs, or the input unchanged.
+     */
+    public function version_attachment_for_js( $response ) {
+        if ( ! is_array( $response ) || empty( $response['sizes'] ) || ! is_array( $response['sizes'] ) ) {
+            return $response;
+        }
+
+        foreach ( $response['sizes'] as $size => $data ) {
+            if ( is_array( $data ) && isset( $data['url'] ) && is_string( $data['url'] ) ) {
+                $response['sizes'][ $size ]['url'] = Ilove_Img_Wm_Resources::add_version_to_url( $data['url'] );
+            }
+        }
+
+        return $response;
+    }
+
+    /**
+     * Shows an actionable notice when the compiled assets have not been built yet.
+     */
+    public function render_missing_build_notice() {
+        printf(
+            '<div class="notice notice-error"><p>%s</p></div>',
+            wp_kses_post(
+                sprintf(
+                    /* translators: %s: command to run in the plugin directory. */
+                    __( 'iLoveIMG Watermark: the build assets are missing. Run %s in the plugin directory.', 'iloveimg-watermark' ),
+                    '<code>npm ci &amp;&amp; npm run build</code>'
+                )
+            )
+        );
     }
 
     /**
@@ -108,6 +210,12 @@ class Ilove_Img_Wm_Plugin {
 
 		if ( ( 'upload.php' === $pagenow || 'iloveimg_page_iloveimg-watermark-admin-page' === $hook_suffix || 'iloveimg_page_iloveimg-compress-admin-page' === $hook_suffix || 'media-new.php' === $pagenow || 'post.php' === $pagenow ) && get_current_screen()->post_type !== 'product' ) {
 
+            // Assets are built with `npm run build` and are git-ignored; a fresh clone must build them first.
+            if ( ! file_exists( plugin_dir_path( __DIR__ ) . 'assets/js/main.min.js' ) ) {
+                add_action( 'admin_notices', array( $this, 'render_missing_build_notice' ) );
+                return;
+            }
+
             wp_enqueue_script(
                 self::NAME . '_spectrum_admin',
                 plugins_url( '/assets/js/spectrum.min.js', __DIR__ ),
@@ -119,7 +227,7 @@ class Ilove_Img_Wm_Plugin {
                 self::NAME . '_admin',
                 plugins_url( '/assets/js/main.min.js', __DIR__ ),
                 array( self::NAME . '_spectrum_admin', 'jquery', 'wp-i18n' ),
-                self::VERSION,
+                filemtime( plugin_dir_path( __DIR__ ) . 'assets/js/main.min.js' ),
                 true
             );
 
@@ -131,8 +239,13 @@ class Ilove_Img_Wm_Plugin {
                 self::NAME . '_admin',
                 'iloveimgWatermark',
                 array(
-                    'ajaxUrl' => admin_url( 'admin-ajax.php' ),
-                    'nonce'   => wp_create_nonce( 'iloveimg_watermark_nonce' ),
+                    'ajaxUrl'         => admin_url( 'admin-ajax.php' ),
+                    'nonce'           => wp_create_nonce( 'iloveimg_watermark_nonce' ),
+                    'logoUrl'         => esc_url( ILOVE_IMG_WM_PLUGIN_URL . 'assets/images/logo.svg' ),
+                    // Max concurrent in-flight files in the client pool; defaults to the (filtered)
+                    // server gate so status-3 queued rows are rare.
+                    // Override via the ilove_img_wm_bulk_concurrency filter.
+                    'bulkConcurrency' => max( 1, (int) apply_filters( 'ilove_img_wm_bulk_concurrency', (int) apply_filters( 'ilove_img_wm_num_max_files', ILOVE_IMG_WM_NUM_MAX_FILES ) ) ),
                 )
             );
 
@@ -140,7 +253,7 @@ class Ilove_Img_Wm_Plugin {
                 self::NAME . '_admin',
                 plugins_url( '/assets/css/app.min.css', __DIR__ ),
                 array(),
-                self::VERSION
+                filemtime( plugin_dir_path( __DIR__ ) . 'assets/css/app.min.css' )
             );
         }
     }
@@ -151,13 +264,42 @@ class Ilove_Img_Wm_Plugin {
      * This method is responsible for processing an AJAX request to apply a watermark to a specific media item. It instantiates the `Ilove_Img_Wm_Process` class and uses it to watermark the attachment. The result is then rendered to display watermark details or an error message.
      */
     public function ilove_img_wm_library() {
-        if ( isset( $_POST['id'] ) && isset( $_POST['imgnonce'] ) && wp_verify_nonce( sanitize_key( wp_unslash( $_POST['imgnonce'] ) ) ) ) {
-            $ilove         = new Ilove_Img_Wm_Process();
-            $attachment_id = intval( $_POST['id'] );
-            $images        = $ilove->watermark( $attachment_id );
+        // Ensure the job always reaches a terminal status (2 or 0) even if the proxy
+        // or client disconnects before the response is sent back (e.g. 40 s timeout).
+        // The client polls through to the true outcome, so we just need PHP to persist it.
+        ignore_user_abort( true );
 
-            if ( ! $images['error'] ) {
-                Ilove_Img_Wm_Resources::render_watermark_details( $attachment_id );
+        if ( ! isset( $_POST['imgnonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['imgnonce'] ) ), 'iloveimg_watermark_nonce' ) ) {
+            wp_send_json_error( __( 'Security check failed.', 'iloveimg-watermark' ), 401 );
+        }
+
+        if ( ! current_user_can( 'upload_files' ) ) {
+            wp_send_json_error( __( 'You do not have permission to process files.', 'iloveimg-watermark' ), 403 );
+        }
+
+        $attachment_id = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
+        if ( ! $attachment_id ) {
+            wp_send_json_error( __( 'Invalid attachment.', 'iloveimg-watermark' ), 400 );
+        }
+
+        if ( ! current_user_can( 'edit_post', $attachment_id ) ) {
+            wp_send_json_error( __( 'You cannot edit this attachment.', 'iloveimg-watermark' ), 403 );
+        }
+
+        $ilove  = new Ilove_Img_Wm_Process();
+        $images = $ilove->watermark( $attachment_id );
+
+        if ( ! $images['error'] ) {
+            Ilove_Img_Wm_Resources::render_watermark_done_fragment( $attachment_id );
+        } else {
+            $current_status = (int) get_post_meta( $attachment_id, 'iloveimg_status_watermark', true );
+            if ( 1 === $current_status || 3 === $current_status ) {
+                // Job is queued/in-flight: emit the .iloveimg_watermarking div so the
+                // JS poller re-attaches and resolves to the terminal result.
+                // page_render=false: this is the trigger response, NOT a cold render, so
+                // the queued status MUST be kept (reset_if_stale would otherwise wipe a
+                // fresh status=3 to 0 and suppress the poller — the WR/FR-W1 conflation bug).
+                Ilove_Img_Wm_Resources::get_status_of_column( $attachment_id, false );
             } else {
                 ?>
                 <p><?php echo esc_html( $images['error_msg'] ); ?></p>
@@ -223,21 +365,57 @@ class Ilove_Img_Wm_Plugin {
     /**
      * Handle the AJAX request to check if a media item has been watermarked.
      *
-     * This method processes an AJAX request to determine if a specific media item has been watermarked. It checks the watermarking status and, based on the status, sends an appropriate response or error code to the client.
+     * Response contract:
+     *  - Status 1 or 3 and genuinely in-flight (started within ILOVE_IMG_WM_PROCESS_TIMEOUT):
+     *    HTTP 202, empty body → JS keeps polling (unambiguous "still processing" signal;
+     *    HTTP 500 was previously used here but was silently rewritten to 200/empty by
+     *    WP's _ajax_wp_die_handler, destroying the signal — 202 is intentional and survives).
+     *  - Status 1 or 3 but stale (timed out or no timestamp), reset to 0 by reset_if_stale():
+     *    falls through to the status-0 branch → HTTP 200, non-empty body with re-rendered button
+     *    so the row recovers without a manual page reload.
+     *  - Status 2 (done): HTTP 200, non-empty render_watermark_done_fragment() fragment.
+     *  - Status 0 (idle/failed): HTTP 200, non-empty message + re-rendered clickable button.
+     *
+     * Stuck-status pitfall: without reset_if_stale(), a row whose worker crashed before
+     * clearing iloveimg_watermark_started would stay at status 1/3 forever, keeping the
+     * spinner visible and the button disabled indefinitely.
      */
     public function ilove_img_wm_library_is_watermarked() {
-        if ( isset( $_POST['id'] ) && isset( $_POST['imgnonce'] ) && wp_verify_nonce( sanitize_key( wp_unslash( $_POST['imgnonce'] ) ) ) ) {
-            $attachment_id    = intval( $_POST['id'] );
-            $status_watermark = get_post_meta( $attachment_id, 'iloveimg_status_watermark', true );
-            Ilove_Img_Wm_Resources::get_sizes_watermarked( $attachment_id );
+        if ( ! isset( $_POST['imgnonce'] ) || ! wp_verify_nonce( sanitize_key( wp_unslash( $_POST['imgnonce'] ) ), 'iloveimg_watermark_nonce' ) ) {
+            wp_send_json_error( __( 'Security check failed.', 'iloveimg-watermark' ), 401 );
+        }
 
-            if ( ( 1 === (int) $status_watermark || 3 === (int) $status_watermark ) ) {
-                http_response_code( 500 );
-            } elseif ( 2 === (int) $status_watermark ) {
-                Ilove_Img_Wm_Resources::render_watermark_details( $attachment_id );
-            } elseif ( 0 === (int) $status_watermark && ! $status_watermark ) {
-                esc_html_e( 'Try again or buy more credits', 'iloveimg-watermark' );
-            }
+        if ( ! current_user_can( 'upload_files' ) ) {
+            wp_send_json_error( __( 'You do not have permission to process files.', 'iloveimg-watermark' ), 403 );
+        }
+
+        $attachment_id = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
+        if ( ! $attachment_id ) {
+            wp_send_json_error( __( 'Invalid attachment.', 'iloveimg-watermark' ), 400 );
+        }
+
+        if ( ! current_user_can( 'edit_post', $attachment_id ) ) {
+            wp_send_json_error( __( 'You cannot edit this attachment.', 'iloveimg-watermark' ), 403 );
+        }
+
+        // reset_if_stale() resets timed-out 1/3 rows to 0 so they fall through below.
+        // A fresh in-flight job (started within ILOVE_IMG_WM_PROCESS_TIMEOUT) is left as-is.
+        $status_watermark = Ilove_Img_Wm_Resources::reset_if_stale( $attachment_id );
+
+        if ( 1 === $status_watermark || 3 === $status_watermark ) {
+            // Genuinely in-flight: HTTP 202 is an unambiguous "still processing" signal.
+            // wp_die() is used (not http_response_code) because WP's _ajax_wp_die_handler
+            // rewrites the status to 200/empty, destroying any raw 5xx signal — only
+            // wp_die with 'response' survives the handler and reaches the client correctly.
+            wp_die( '', '', array( 'response' => 202 ) );
+        } elseif ( 2 === $status_watermark ) {
+            // Completed: return the done fragment so JS can replace the cell in place.
+            Ilove_Img_Wm_Resources::render_watermark_done_fragment( $attachment_id );
+        } else {
+            // Status 0 — either never processed, failed, or just reset from a stale 1/3.
+            // Return a non-empty fragment so JS can update the cell and show a notice.
+            esc_html_e( 'Watermarking didn\'t complete. Please try again.', 'iloveimg-watermark' );
+            Ilove_Img_Wm_Resources::get_status_of_column( $attachment_id );
         }
 
         wp_die();
@@ -287,7 +465,19 @@ class Ilove_Img_Wm_Plugin {
     public function process_attachment( $metadata, $attachment_id ) {
         $file = get_post( $attachment_id );
 
+        if ( ! $file instanceof \WP_Post ) {
+            return $metadata;
+        }
+
         if ( ! in_array( $file->post_mime_type, self::$accepted_file_format, true ) ) {
+            return $metadata;
+        }
+
+        // Idempotency guard: wp_generate_attachment_metadata can fire multiple times during the
+        // client-side create→sideload→finalize upload flow (WP 5.7+). If this attachment was
+        // already auto-dispatched within the last 120s, make this a FULL no-op — do not reset the
+        // status (which would clobber an in-flight or finished job) and do not re-dispatch.
+        if ( get_transient( 'iloveimg_wm_autodispatch_' . $attachment_id ) ) {
             return $metadata;
         }
 
@@ -295,16 +485,19 @@ class Ilove_Img_Wm_Plugin {
 
         $images_restore = null !== get_option( 'iloveimg_images_to_restore', null ) ? json_decode( get_option( 'iloveimg_images_to_restore' ), true ) : array();
 
+        // Auto-watermark only when the user has explicitly enabled it in settings.
+        // The former `elseif` branch here silently flipped `iloveimg_field_autowatermark` to 1
+        // whenever a watermark image was configured — overriding the user's OFF setting and
+        // triggering unexpected auto-processing on every upload. Removed: the user's setting
+        // is now the single source of truth. is_watermark_image() / iloveimg_options_is_watermark_image
+        // are left in place (used by the preview flow) but no longer drive auto-processing.
         if ( (int) Ilove_Img_Wm_Resources::is_auto_watermark() === 1 && Ilove_Img_Wm_Resources::is_loggued() && (int) Ilove_Img_Wm_Resources::is_activated() === 1 && ! in_array( $attachment_id, $images_restore, true ) ) {
+            // Mark this attachment as auto-dispatched so duplicate metadata fires (handled by
+            // the full no-op guard at the top of this method) do not dispatch again.
+            set_transient( 'iloveimg_wm_autodispatch_' . $attachment_id, 1, 120 );
+
             wp_update_attachment_metadata( $attachment_id, $metadata );
             $this->async_watermark( $attachment_id );
-
-        } elseif ( ! (int) Ilove_Img_Wm_Resources::is_auto_watermark() && (int) Ilove_Img_Wm_Resources::is_watermark_image() === 1 ) {
-                $_wm_options                                 = json_decode( get_option( 'iloveimg_options_watermark' ), true );
-                $_wm_options['iloveimg_field_autowatermark'] = 1;
-
-                Ilove_Img_Wm_Resources::update_option( 'iloveimg_options_watermark', wp_json_encode( $_wm_options ) );
-                delete_option( 'iloveimg_options_is_watermark_image' );
         }
 
         return $metadata;
@@ -346,7 +539,7 @@ class Ilove_Img_Wm_Plugin {
             'body'      => array(
 				'action'   => 'ilove_img_wm_library',
 				'id'       => $attachment_id,
-                'imgnonce' => self::get_img_nonce(),
+                'imgnonce' => wp_create_nonce( 'iloveimg_watermark_nonce' ),
 			),
             'cookies'   => $_COOKIE,
             'sslverify' => apply_filters( 'https_local_ssl_verify', false ), // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
@@ -357,30 +550,6 @@ class Ilove_Img_Wm_Plugin {
 		} else {
 			wp_remote_post( admin_url( 'admin-ajax.php' ), $args );
 		}
-    }
-
-    /**
-     * Perform a bulk action on selected media items in the library.
-     *
-     * This method handles a bulk action triggered in the media library. It processes selected media items based on the specified action. In this case, it initiates the watermarking process for each selected image if it hasn't been watermarked yet.
-     * This method is intended to be used as a callback for the 'admin_action_iloveimg_bulk_action' action hook.
-     */
-    public function media_library_bulk_action() {
-        $media = isset( $_REQUEST['media'] ) ? map_deep( wp_unslash( $_REQUEST['media'] ), 'absint' ) : false; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-
-        if ( $media ) {
-            foreach ( $media as $attachment_id ) {
-                $post = get_post( (int) $attachment_id );
-
-                if ( strpos( $post->post_mime_type, 'image/' ) !== false ) {
-                    $status_watermark = get_post_meta( $attachment_id, 'iloveimg_status_watermark', true );
-
-                    if ( 0 === (int) $status_watermark ) {
-                        $this->async_watermark( $attachment_id );
-                    }
-                }
-            }
-        }
     }
 
     /**
@@ -425,7 +594,7 @@ class Ilove_Img_Wm_Plugin {
             if ( ! array_key_exists( 'error', $account ) ) {
                 $token    = $account['token'];
                 $response = wp_remote_get(
-                    ILOVE_IMG_WM_USER_URL . '/' . $account['id'],
+                    add_query_arg( 'v', ILOVE_IMG_WM_API_CLIENT_VERSION, ILOVE_IMG_WM_USER_URL . '/' . $account['id'] ),
                     array(
                         'headers' => array( 'Authorization' => 'Bearer ' . $token ),
                     )
@@ -436,7 +605,7 @@ class Ilove_Img_Wm_Plugin {
                     if ( 200 === $response['response']['code'] ) {
                         $account = json_decode( $response['body'], true );
 
-                        if ( $account['files_used'] >= $account['free_files_limit'] && $account['package_files_used'] >= $account['package_files_limit'] && (int) $account['subscription_files_used'] >= $account['subscription_files_limit'] ) {
+                        if ( ! Ilove_Img_Wm_Resources::has_credits( $account ) ) {
                             ?>
                             <div class="notice notice-warning is-dismissible">
                                 <p><strong>iLoveIMG</strong> - <?php esc_html_e( 'You\'re out of credits!', 'iloveimg-watermark' ); ?> <a href="https://iloveapi.com/pricing" target="_blank"><?php echo esc_html_x( 'Buy more credits', 'button', 'iloveimg-watermark' ); ?></a></p>
@@ -460,65 +629,12 @@ class Ilove_Img_Wm_Plugin {
 			}
         }
 
-        if ( get_current_screen()->parent_base === 'upload' && get_query_var( 'iloveimg-bulk-watermark' ) === 'success' ) {
-            $files_success = get_transient( 'iloveimgwm_bulk_success' );
-
-            foreach ( $files_success as $file ) {
-                ?>
-                <div class="notice notice-success is-dismissible">
-                    <p>
-                    <?php
-                    printf(
-                        /* translators: %d: ID of File */
-                        esc_html__( 'Image watermarked successfully: %d', 'iloveimg-watermark' ),
-                        esc_html( $file )
-                    );
-					?>
-                    </p>
-                </div>
-                <?php
-            }
-        }
-
-        if ( get_current_screen()->parent_base === 'upload' && get_query_var( 'iloveimg-bulk-watermark' ) === 'error' ) {
-            $files_with_errors = get_transient( 'iloveimgwm_bulk_errors' );
-
-            foreach ( $files_with_errors as $file ) {
-                ?>
-                <div class="notice notice-error is-dismissible">
-                    <p><?php echo esc_html( $file['message'] ); ?></p>
-                </div>
-                <?php
-            }
-        }
-
-        if ( get_current_screen()->parent_base === 'upload' && get_query_var( 'iloveimg-bulk-watermark' ) === 'partial' ) {
-            $files_success     = get_transient( 'iloveimgwm_bulk_success' );
-            $files_with_errors = get_transient( 'iloveimgwm_bulk_errors' );
-
-            foreach ( $files_success as $file ) {
-                ?>
-                <div class="notice notice-success is-dismissible">
-                    <p>
-                    <?php
-                    printf(
-                        /* translators: %d: ID of File */
-                        esc_html__( 'Image watermarked successfully: %d', 'iloveimg-watermark' ),
-                        esc_html( $file )
-                    );
-					?>
-                    </p>
-                </div>
-                <?php
-            }
-
-			foreach ( $files_with_errors as $file ) {
-                ?>
-                <div class="notice notice-error is-dismissible">
-                    <p><?php echo esc_html( $file['message'] ); ?></p>
-                </div>
-                <?php
-            }
+        if ( get_current_screen()->parent_base === 'upload' && get_query_var( 'iloveimg-bulk-watermark' ) === 'js_required' ) {
+            ?>
+            <div class="notice notice-warning is-dismissible">
+                <p><?php esc_html_e( 'Bulk watermarking requires JavaScript. Please enable it and try again.', 'iloveimg-watermark' ); ?></p>
+            </div>
+            <?php
         }
     }
 
@@ -668,49 +784,15 @@ class Ilove_Img_Wm_Plugin {
      * @param string $doaction The action being taken.
      * @param array  $post_ids An array of post IDs.
      */
-    public function handle_bulk_watermark_action( $redirect_to, $doaction, $post_ids ) {
+    public function handle_bulk_watermark_action( $redirect_to, $doaction, $post_ids ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed
         if ( 'iloveimg_watermark' !== $doaction ) {
             return $redirect_to;
         }
 
-        $iloveimg_process = new Ilove_Img_Wm_Process();
-
-		$success_ids = array();
-		$error_items = array();
-
-		foreach ( $post_ids as $id ) {
-			$image = $iloveimg_process->watermark( $id );
-
-			if ( ! empty( $image['error'] ) ) {
-				$error_items[] = array(
-					'id'      => $id,
-					'message' => $image['error_msg'],
-				);
-			} else {
-				$success_ids[] = $id;
-			}
-		}
-
-		set_transient( 'iloveimgwm_bulk_success', $success_ids, 600 );
-		set_transient( 'iloveimgwm_bulk_errors', $error_items, 600 );
-
-		$status = 'success';
-
-		if ( ! empty( $error_items ) && ! empty( $success_ids ) ) {
-			$status = 'partial';
-		} elseif ( ! empty( $error_items ) ) {
-			$status = 'error';
-		}
-
-		wp_safe_redirect(
-            add_query_arg(
-                array(
-					'iloveimg-bulk-watermark' => $status,
-                ),
-                'upload.php'
-            )
-		);
-		exit();
+        // Processing is browser-driven (sequential per-file AJAX, one image per request).
+        // This server path is reached only when JS did NOT intercept the submit (e.g. JS disabled) —
+        // never run the old all-at-once foreach, which is what exhausted memory. Inform the user.
+        return add_query_arg( array( 'iloveimg-bulk-watermark' => 'js_required' ), 'upload.php' );
     }
 
     /**
@@ -723,5 +805,30 @@ class Ilove_Img_Wm_Plugin {
         $qvars[] = 'iloveimg-bulk-watermark';
 
         return $qvars;
+    }
+
+    /**
+     * Clean up plugin data when an attachment is permanently deleted.
+     *
+     * Deletes any backup file stored under ILOVE_IMG_WM_BACKUP_FOLDER for the
+     * attachment, and prunes the attachment ID from the iloveimg_images_to_restore
+     * option using a non-clobbering read-modify-write so all other IDs are preserved.
+     *
+     * @since 3.0.0
+     * @param int $post_id The ID of the attachment being deleted.
+     */
+    public function cleanup_on_delete( $post_id ) {
+        $attached = get_attached_file( $post_id );
+        if ( $attached ) {
+            wp_delete_file( ILOVE_IMG_WM_BACKUP_FOLDER . basename( $attached ) );
+        }
+
+        $raw            = get_option( 'iloveimg_images_to_restore' );
+        $images_restore = $raw ? json_decode( $raw, true ) : array();
+        $key            = array_search( (int) $post_id, $images_restore, true );
+        if ( false !== $key ) {
+            unset( $images_restore[ $key ] );
+            Ilove_Img_Wm_Resources::update_option( 'iloveimg_images_to_restore', wp_json_encode( array_values( $images_restore ) ) );
+        }
     }
 }

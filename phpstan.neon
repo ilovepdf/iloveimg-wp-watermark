@@ -1,5 +1,6 @@
 parameters:
 	level: 5
+	phpVersion: 80400
 	paths:
 			- ./
 	ignoreErrors:
@@ -10,3 +11,4 @@ parameters:
 					- node_modules?
 			analyse:
 					- vendor/ilovepdf/iloveimg-php
+					- tests/manual

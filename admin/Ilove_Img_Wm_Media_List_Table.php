@@ -57,7 +57,9 @@ class Ilove_Img_Wm_Media_List_Table extends WP_List_Table {
     protected function column_default( $item, $column_name ) {
         switch ( $column_name ) {
             case 'file':
-                return "<a href='" . esc_url( admin_url( 'post.php?post=' . absint( $item['ID'] ) . '&action=edit' ) ) . "'>" . wp_get_attachment_image( $item['ID'] ) . esc_html( $item['post_title'] ) . '</a>';
+                return "<a href='" . esc_url( admin_url( 'post.php?post=' . absint( $item['ID'] ) . '&action=edit' ) ) . "'>"
+                    . wp_get_attachment_image( $item['ID'] )
+                    . "<span class='iloveimg__filename'>" . esc_html( $item['post_title'] ) . '</span></a>';
             case 'post_author':
                 return esc_html( get_the_author_meta( 'nickname', $item[ $column_name ] ) );
             case 'post_date':
