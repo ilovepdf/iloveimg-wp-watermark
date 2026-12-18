@@ -162,22 +162,22 @@ class Ilove_Img_Wm_Process {
 
                 array_unshift( $_sizes, 'full' );
 
-                // $_wm_options and $_wm_sizes were already decoded above (REQ-C1); reuse them here.
-                $options_compress = json_decode( get_option( 'iloveimg_options_compress' ), true );
-                $images_restore   = get_option( 'iloveimg_images_to_restore' ) ? json_decode( get_option( 'iloveimg_images_to_restore' ), true ) : array();
+                // The original must be backed up before any byte of the attached file changes.
+                // On failure the image is left untouched and the job ends as failed (status 0).
+                $backup = Ilove_Img_Wm_Backup::ensure_backup( (int) $images_id );
 
-                if ( ( isset( $options_compress['iloveimg_field_backup'] ) || isset( $_wm_options['iloveimg_field_backup'] ) ) && ! in_array( $images_id, $images_restore, true ) ) {
+                if ( is_wp_error( $backup ) ) {
+                    update_post_meta( $images_id, 'iloveimg_status_watermark', 0 );
+                    delete_post_meta( $images_id, 'iloveimg_watermark_started' );
 
-                    $attached_file = get_attached_file( $images_id );
-
-                    Ilove_Img_Wm_Resources::rcopy( $attached_file, ILOVE_IMG_WM_BACKUP_FOLDER );
-
-					$images_restore[] = $images_id;
-
-                    $images_restore = array_unique( $images_restore );
-
-                    Ilove_Img_Wm_Resources::update_option( 'iloveimg_images_to_restore', wp_json_encode( $images_restore, JSON_FORCE_OBJECT ) );
+                    return array(
+                        'error'     => true,
+                        'error_msg' => $backup->get_error_message(),
+                    );
                 }
+
+                // Written whatever the backup toggle says, so a later backup never stores a processed file as the original.
+                Ilove_Img_Wm_Backup::mark_processed( (int) $images_id );
 
                 foreach ( $_sizes as $_size ) {
 

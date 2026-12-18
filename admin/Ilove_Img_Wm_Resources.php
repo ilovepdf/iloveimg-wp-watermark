@@ -724,25 +724,20 @@ class Ilove_Img_Wm_Resources {
      * @since 2.1.0
      */
     public static function render_button_restore( $image_id ) {
-        $iloveimg_options_watermark = json_decode( get_option( 'iloveimg_options_watermark' ), true );
-        $iloveimg_options_compress  = json_decode( get_option( 'iloveimg_options_compress' ), true );
-        $backup_activated           = false;
-
-        if ( ( isset( $iloveimg_options_compress['iloveimg_field_backup'] ) && 'on' === $iloveimg_options_compress['iloveimg_field_backup'] ) || ( isset( $iloveimg_options_watermark['iloveimg_field_backup'] ) && 'on' === $iloveimg_options_watermark['iloveimg_field_backup'] ) ) {
-            $backup_activated = true;
-        }
-
-        $images_restore = get_option( 'iloveimg_images_to_restore' ) ? json_decode( get_option( 'iloveimg_images_to_restore' ), true ) : array();
-        $img_nonce      = Ilove_Img_Wm_Plugin::get_img_nonce();
+        $has_backup = null !== \Ilove_Img_Wm\Ilove_Img_Wm_Backup::get_backup_path( (int) $image_id );
+        $img_nonce  = wp_create_nonce( 'iloveimg_watermark_nonce' );
 
         ?>
-            <?php if ( $backup_activated && in_array( $image_id, $images_restore, true ) ) : ?>
+            <?php if ( ! $has_backup && \Ilove_Img_Wm\Ilove_Img_Wm_Backup::is_enabled() && \Ilove_Img_Wm\Ilove_Img_Wm_Backup::is_processed( (int) $image_id ) ) : ?>
+                <p class="iloveimg-watermark iloveimg-no-backup-note"><?php echo esc_html__( 'Original not available to restore', 'iloveimg-watermark' ); ?></p>
+            <?php endif; ?>
+            <?php if ( $has_backup ) : ?>
                 <div class="iloveimg-watermark iloveimg_restore_button_wrapper">
                     <button class="iloveimg_restore_button button button-secondary" data-id="<?php echo intval( $image_id ); ?>" data-action="ilove_img_wm_restore">
                         <?php echo esc_html_x( 'Restore original', 'button', 'iloveimg-watermark' ); ?>
                     </button>
                     <br/>
-                    <input type="hidden" id="_wpnonce" name="_wpnonce_iloveimg_wm_restore" value="<?php echo esc_html( $img_nonce ); ?>">
+                    <input type="hidden" id="_wpnonce" name="_wpnonce_iloveimg_wm_restore" value="<?php echo esc_attr( $img_nonce ); ?>">
                     <p class="loading iloveimg-status" style="display: none; margin-top: 5px;">
                         <span>
                             <?php echo esc_html_x( 'Processing…', 'The file is being processed', 'iloveimg-watermark' ); ?>
@@ -768,17 +763,24 @@ class Ilove_Img_Wm_Resources {
      *
      * @since      2.1.0
      * @param int $attachment_id File ID.
+     * @return bool False when the attachment ID is empty or metadata generation fails.
      */
     public static function regenerate_attachment_data( $attachment_id ) {
 
         if ( ! $attachment_id ) {
-            return;
+            return false;
         }
 
         $file_path = get_attached_file( $attachment_id ); // Get File path of attachment
         $metadata  = wp_generate_attachment_metadata( $attachment_id, $file_path ); // Regenerate attachment metadata
 
+        if ( empty( $metadata ) ) {
+            return false;
+        }
+
         wp_update_attachment_metadata( $attachment_id, $metadata ); // Update new attachment metadata
+
+        return true;
     }
 
     /**

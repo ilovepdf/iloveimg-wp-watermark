@@ -32,3 +32,26 @@
   size), so browsers load the new file instead of a stale cached copy, and the row thumbnail updates in place after an AJAX watermark.
 - **The Restore button now works on rows updated in-page**, without reloading the page.
 - **Watermarking now accepts versioned image URLs** (with a query string) when resolving the source file.
+
+- **Backups no longer get lost or overwritten when images are processed concurrently** (Watermark and
+  Compress together, or parallel jobs): each attachment now has its own backup record with an atomic claim,
+  and the original is backed up before the first modification. Backups of same-named files in different
+  upload folders no longer collide (new backups live under `iloveimg-backup/<subdir>/`, with the path stored
+  in the `iloveimg_backup` post meta).
+- **Restore is now verified and reports errors**: the restored bytes are checked, the backup is kept if
+  anything fails, and failures are reported instead of silently succeeding. Restore all runs in resumable
+  batches of 10 and lists the images that could not be restored. Clear backup reports failures too.
+- **Restore, Restore all and Clear backup are available whenever backups exist**, regardless of the backup
+  setting, which now only controls whether new backups are created. An "Original not available to restore"
+  note is shown when there is nothing to restore.
+- **Upgrade note: update Watermark and Compress together.** While Compress is still on an older version,
+  its Restore cannot restore images backed up after this update (use Restore from Watermark instead).
+  Existing backups are migrated automatically on the next admin page load, and a rollback copy is kept in the `iloveimg_images_to_restore_legacy` option.
+  To roll back, reinstall the previous versions and run:
+  `wp option update iloveimg_images_to_restore "$(wp option get iloveimg_images_to_restore_legacy)"`
+  (items backed up after the upgrade stay under `iloveimg-backup/<subdir>/`).
+
+### Security
+- **Single-image Restore now requires the `upload_files` capability, edit permission on that attachment and
+  an action-specific nonce.** Admin pages opened before the update need a refresh.
+- **The `iloveimg_backup` and `iloveimg_processed` attachment meta keys are now protected**, so they can no longer be edited as custom fields.

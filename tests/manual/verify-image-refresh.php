@@ -67,6 +67,7 @@ if ( ! defined( 'WP_CLI' ) || ! WP_CLI ) {
 	exit( 'Run this file with: wp eval-file <path>' . PHP_EOL );
 }
 
+use Ilove_Img_Wm\Ilove_Img_Wm_Backup;
 use Ilove_Img_Wm\Ilove_Img_Wm_Plugin;
 use Ilove_Img_Wm\Ilove_Img_Wm_Process;
 use Ilove_Img_Wm\Ilove_Img_Wm_Resources;
@@ -149,9 +150,7 @@ function ilove_img_wm_refresh_configured_sizes() {
  * @return bool
  */
 function ilove_img_wm_refresh_has_backup( $id ) {
-	$restore = json_decode( (string) get_option( 'iloveimg_images_to_restore' ), true );
-
-	return is_array( $restore ) && in_array( $id, $restore, true );
+	return null !== Ilove_Img_Wm_Backup::get_backup_path( (int) $id );
 }
 
 /**
@@ -821,6 +820,18 @@ for ( $ilove_img_wm_it = 1; $ilove_img_wm_it <= $ilove_img_wm_iterations && ! $i
 
 		foreach ( ilove_img_wm_refresh_check_step( $ilove_img_wm_step, $ilove_img_wm_id, $ilove_img_wm_now, $ilove_img_wm_stats ) as $ilove_img_wm_line ) {
 			WP_CLI::log( $ilove_img_wm_line );
+		}
+
+		// The backup (post meta iloveimg_backup) must hold the original: its sha1 equals the clean baseline.
+		if ( 'WATERMARK' === $ilove_img_wm_step ) {
+			$ilove_img_wm_backup_path = Ilove_Img_Wm_Backup::get_backup_path( $ilove_img_wm_id );
+			if ( null !== $ilove_img_wm_backup_path && sha1_file( $ilove_img_wm_backup_path ) === $ilove_img_wm_baseline['full']['sha'] ) {
+				WP_CLI::log( 'backup sha1 = original: OK' );
+			} else {
+				WP_CLI::log( 'backup sha1 = original: FAIL backup missing or differs from the original' );
+				++$ilove_img_wm_stats['fail'];
+				$ilove_img_wm_stats['layers']['disk'] = true;
+			}
 		}
 	}
 }

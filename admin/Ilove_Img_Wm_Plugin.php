@@ -61,6 +61,10 @@ class Ilove_Img_Wm_Plugin {
         // Register in all contexts (REST, CLI, cron) — not just admin. Priority 10 ensures
         // watermark runs before compress (priority 11) on the shared hook.
         add_filter( 'wp_generate_attachment_metadata', array( $this, 'process_attachment' ), 10, 2 );
+        // Registered on every request (REST, WP-CLI, cron too) so deletes never orphan backup files.
+        add_action( 'delete_attachment', array( $this, 'cleanup_on_delete' ) );
+        // Hide the backup meta keys from custom-field edits (admin meta box, AJAX, REST).
+        add_filter( 'is_protected_meta', array( $this, 'protect_backup_meta' ), 10, 2 );
     }
 
     /**
@@ -88,7 +92,9 @@ class Ilove_Img_Wm_Plugin {
         add_filter( 'handle_bulk_actions-upload', array( $this, 'handle_bulk_watermark_action' ), 10, 3 );
         add_filter( 'query_vars', array( $this, 'add_iloveimgwm_custom_query_vars' ) );
         add_action( 'attachment_submitbox_misc_actions', array( $this, 'show_media_info' ) );
-        add_action( 'delete_attachment', array( $this, 'cleanup_on_delete' ) );
+
+        // Convert the legacy backup registry into per-attachment records (skips AJAX requests itself).
+        Ilove_Img_Wm_Backup::maybe_migrate();
 
         $this->register_image_version_filters();
 
@@ -311,9 +317,10 @@ class Ilove_Img_Wm_Plugin {
     }
 
     /**
-     * Handle the AJAX request to restore watermarked images.
+     * Handle the AJAX request to restore every backed-up image, one batch per request.
      *
-     * This method is responsible for processing an AJAX request to restore watermarked images. It checks for the presence of a backup folder, restores the original images from the backup, and removes associated metadata and options related to watermarked and compressed images.
+     * The client sends the returned `cursor` back until `done` is true. The cursor moves past
+     * failed images too, so the loop always ends; failed images keep their backup for a retry.
      */
     public function ilove_img_wm_restore_all() {
 
@@ -323,29 +330,44 @@ class Ilove_Img_Wm_Plugin {
 
         check_ajax_referer( 'iloveimg_watermark_nonce', 'nonce' );
 
-        if ( is_dir( ILOVE_IMG_WM_BACKUP_FOLDER ) ) {
-            $images_restore = json_decode( get_option( 'iloveimg_images_to_restore' ), true );
+        $batch_size = 10;
+        $cursor     = isset( $_POST['cursor'] ) ? absint( $_POST['cursor'] ) : 0;
 
-            foreach ( $images_restore as $key => $value ) {
-                Ilove_Img_Wm_Resources::rcopy( ILOVE_IMG_WM_BACKUP_FOLDER . basename( get_attached_file( $value ) ), get_attached_file( $value ) );
-                Ilove_Img_Wm_Resources::regenerate_attachment_data( $value );
+        // One extra ID tells whether more images remain after this batch.
+        $ids      = Ilove_Img_Wm_Backup::get_restorable_ids( $cursor, $batch_size + 1 );
+        $restored = 0;
+        $failed   = array();
 
-                delete_post_meta( $value, 'iloveimg_status_watermark' );
-                delete_post_meta( $value, 'iloveimg_watermark' );
-                delete_post_meta( $value, 'iloveimg_status_compress' );
-                delete_post_meta( $value, 'iloveimg_compress' );
-                wp_delete_file( ILOVE_IMG_WM_BACKUP_FOLDER . basename( get_attached_file( $value ) ) );
-                delete_option( 'iloveimg_images_to_restore' );
+        foreach ( array_slice( $ids, 0, $batch_size ) as $attachment_id ) {
+            $result = Ilove_Img_Wm_Backup::restore( $attachment_id );
+
+            if ( is_wp_error( $result ) ) {
+                $failed[] = array(
+                    'id'      => $attachment_id,
+                    'message' => $result->get_error_message(),
+                );
+            } else {
+                ++$restored;
             }
+
+            $cursor = $attachment_id;
         }
 
-        wp_die();
+        wp_send_json_success(
+            array(
+                'done'     => count( $ids ) <= $batch_size,
+                'cursor'   => $cursor,
+                'restored' => $restored,
+                'failed'   => $failed,
+            )
+        );
     }
 
     /**
-     * Handle the AJAX request to clear the backup of watermarked images.
+     * Handle the AJAX request to clear the backup of both iLoveIMG plugins.
      *
-     * This method is responsible for processing an AJAX request to clear the backup of watermarked images. It checks for the presence of a backup folder and, if found, deletes the entire backup folder and related options.
+     * Deletes every backup file and record. Replies with a JSON error when the backup folder
+     * could not be removed completely.
      */
     public function ilove_img_wm_clear_backup() {
         if ( ! current_user_can( 'manage_options' ) ) {
@@ -354,12 +376,13 @@ class Ilove_Img_Wm_Plugin {
 
         check_ajax_referer( 'iloveimg_watermark_nonce', 'nonce' );
 
-        if ( is_dir( ILOVE_IMG_WM_BACKUP_FOLDER ) ) {
-            Ilove_Img_Wm_Resources::rrmdir( ILOVE_IMG_WM_BACKUP_FOLDER );
-            delete_option( 'iloveimg_images_to_restore' );
+        $result = Ilove_Img_Wm_Backup::clear_all();
+
+        if ( is_wp_error( $result ) ) {
+            wp_send_json_error( $result->get_error_message(), self::get_error_status( $result ) );
         }
 
-        wp_die();
+        wp_send_json_success( __( 'The backup was deleted.', 'iloveimg-watermark' ) );
     }
 
     /**
@@ -483,15 +506,13 @@ class Ilove_Img_Wm_Plugin {
 
         update_post_meta( $attachment_id, 'iloveimg_status_watermark', 0 ); // status no watermarked
 
-        $images_restore = null !== get_option( 'iloveimg_images_to_restore', null ) ? json_decode( get_option( 'iloveimg_images_to_restore' ), true ) : array();
-
         // Auto-watermark only when the user has explicitly enabled it in settings.
         // The former `elseif` branch here silently flipped `iloveimg_field_autowatermark` to 1
         // whenever a watermark image was configured — overriding the user's OFF setting and
         // triggering unexpected auto-processing on every upload. Removed: the user's setting
         // is now the single source of truth. is_watermark_image() / iloveimg_options_is_watermark_image
         // are left in place (used by the preview flow) but no longer drive auto-processing.
-        if ( (int) Ilove_Img_Wm_Resources::is_auto_watermark() === 1 && Ilove_Img_Wm_Resources::is_loggued() && (int) Ilove_Img_Wm_Resources::is_activated() === 1 && ! in_array( $attachment_id, $images_restore, true ) ) {
+        if ( (int) Ilove_Img_Wm_Resources::is_auto_watermark() === 1 && Ilove_Img_Wm_Resources::is_loggued() && (int) Ilove_Img_Wm_Resources::is_activated() === 1 && ! Ilove_Img_Wm_Backup::has_backup( (int) $attachment_id ) ) {
             // Mark this attachment as auto-dispatched so duplicate metadata fires (handled by
             // the full no-op guard at the top of this method) do not dispatch again.
             set_transient( 'iloveimg_wm_autodispatch_' . $attachment_id, 1, 120 );
@@ -721,44 +742,49 @@ class Ilove_Img_Wm_Plugin {
     /**
      * Handle the AJAX request to restore an watermarked/compressed image.
      *
-     * This method is responsible for processing an AJAX request to restore an watermarked/compressed image. It checks for the presence of a backup folder, restores the original images from the backup, and removes associated metadata and options related to watermarked and compressed images.
+     * Copies the original back from the backup and verifies it before deleting the backup and
+     * the processing state. Any failure keeps the backup, so the request can be retried.
      *
      * @since 2.1.0
      */
     public function ilove_img_restore() {
 
-        if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ) ) ) {
+        if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'iloveimg_watermark_nonce' ) ) {
             wp_send_json_error( __( 'Couldn’t complete the request. Please refresh and try again.', 'iloveimg-watermark' ), 401 );
         }
 
-        if ( ! isset( $_POST['id'] ) ) {
+        if ( ! current_user_can( 'upload_files' ) ) {
+            wp_send_json_error( __( 'You do not have permission to process files.', 'iloveimg-watermark' ), 403 );
+        }
+
+        $attachment_id = isset( $_POST['id'] ) ? absint( $_POST['id'] ) : 0;
+        if ( ! $attachment_id ) {
             wp_send_json_error( __( 'Error processing your request. Invalid Image ID', 'iloveimg-watermark' ), 400 );
         }
 
-        $attachment_id  = intval( $_POST['id'] );
-        $images_restore = null !== get_option( 'iloveimg_images_to_restore', null ) ? json_decode( get_option( 'iloveimg_images_to_restore' ), true ) : array();
-        $key_founded    = array_search( $attachment_id, $images_restore, true );
-
-        if ( ! in_array( $attachment_id, $images_restore, true ) ) {
-            wp_send_json_error( __( 'No backup found.', 'iloveimg-watermark' ), 404 );
+        if ( ! current_user_can( 'edit_post', $attachment_id ) ) {
+            wp_send_json_error( __( 'You cannot edit this attachment.', 'iloveimg-watermark' ), 403 );
         }
 
-        Ilove_Img_Wm_Resources::rcopy( ILOVE_IMG_WM_BACKUP_FOLDER . basename( get_attached_file( $attachment_id ) ), get_attached_file( $attachment_id ) );
+        $result = Ilove_Img_Wm_Backup::restore( $attachment_id );
 
-        Ilove_Img_Wm_Resources::regenerate_attachment_data( $attachment_id );
-
-        delete_post_meta( $attachment_id, 'iloveimg_status_watermark' );
-        delete_post_meta( $attachment_id, 'iloveimg_watermark' );
-        delete_post_meta( $attachment_id, 'iloveimg_status_compress' );
-        delete_post_meta( $attachment_id, 'iloveimg_compress' );
-
-        if ( false !== $key_founded ) {
-            unset( $images_restore[ $key_founded ] );
-            wp_delete_file( ILOVE_IMG_WM_BACKUP_FOLDER . basename( get_attached_file( $attachment_id ) ) );
-            Ilove_Img_Wm_Resources::update_option( 'iloveimg_images_to_restore', wp_json_encode( $images_restore ) );
+        if ( is_wp_error( $result ) ) {
+            wp_send_json_error( $result->get_error_message(), self::get_error_status( $result ) );
         }
 
         wp_send_json_success( __( 'File restored successfully.', 'iloveimg-watermark' ), 200 );
+    }
+
+    /**
+     * HTTP status carried by a backup WP_Error, 500 when it has none.
+     *
+     * @param \WP_Error $error Error returned by Ilove_Img_Wm_Backup.
+     * @return int
+     */
+    private static function get_error_status( \WP_Error $error ): int {
+        $data = $error->get_error_data();
+
+        return is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 500;
     }
 
     /**
@@ -810,25 +836,33 @@ class Ilove_Img_Wm_Plugin {
     /**
      * Clean up plugin data when an attachment is permanently deleted.
      *
-     * Deletes any backup file stored under ILOVE_IMG_WM_BACKUP_FOLDER for the
-     * attachment, and prunes the attachment ID from the iloveimg_images_to_restore
-     * option using a non-clobbering read-modify-write so all other IDs are preserved.
+     * Deletes the attachment's backup file. Core deletes the backup record meta afterwards.
      *
      * @since 3.0.0
      * @param int $post_id The ID of the attachment being deleted.
      */
     public function cleanup_on_delete( $post_id ) {
-        $attached = get_attached_file( $post_id );
-        if ( $attached ) {
-            wp_delete_file( ILOVE_IMG_WM_BACKUP_FOLDER . basename( $attached ) );
+        Ilove_Img_Wm_Backup::delete_for_attachment( (int) $post_id );
+    }
+
+    /**
+     * Mark the backup meta keys as protected so users cannot edit them as custom fields.
+     *
+     * Without this, anyone who can edit an attachment could point its backup record at another
+     * attachment's backup, or set the processed marker to suppress backup creation.
+     *
+     * @since 3.0.0
+     *
+     * @param bool   $is_protected Whether the key is protected.
+     * @param string $meta_key     The meta key.
+     *
+     * @return bool True for the backup record and processed marker keys, the input otherwise.
+     */
+    public function protect_backup_meta( $is_protected, $meta_key ) {
+        if ( Ilove_Img_Wm_Backup::RECORD_META === $meta_key || Ilove_Img_Wm_Backup::PROCESSED_META === $meta_key ) {
+            return true;
         }
 
-        $raw            = get_option( 'iloveimg_images_to_restore' );
-        $images_restore = $raw ? json_decode( $raw, true ) : array();
-        $key            = array_search( (int) $post_id, $images_restore, true );
-        if ( false !== $key ) {
-            unset( $images_restore[ $key ] );
-            Ilove_Img_Wm_Resources::update_option( 'iloveimg_images_to_restore', wp_json_encode( array_values( $images_restore ) ) );
-        }
+        return $is_protected;
     }
 }
