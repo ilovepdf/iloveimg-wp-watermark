@@ -6,7 +6,7 @@ Author URI: https://www.iloveimg.com/
 Contributors: iLovePDF
 Tags: watermark, image protection, photography, picture, e-commerce
 Requires at least: 6.1
-Tested up to: 6.9
+Tested up to: 7.2
 Stable tag: 3.0.0
 Requires PHP: 8.3
 License: GPLv2 or later
@@ -103,6 +103,11 @@ Moreover, all processed files are automatically deleted from our servers after b
 Improved
 * Raised the minimum PHP requirement to 8.3. The plugin is now developed and analysed against PHP 8.4.
 * Added PHPCompatibility rulesets to the coding standards and static analysis tooling.
+* Confirmed compatibility with WordPress 7.2.
+
+Security
+* Bumped transitive dependency firebase/php-jwt to v7.3.1 to resolve known CVEs.
+* Added Content-Type allow-list and byte-size cap guard before decoding remote watermark images.
 
 Fixed
 * Updated bundled libraries to patch reported vulnerabilities in guzzlehttp/guzzle and guzzlehttp/psr7.

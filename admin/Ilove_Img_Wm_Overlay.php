@@ -201,7 +201,11 @@ class Ilove_Img_Wm_Overlay {
         if ( $is_local ) {
             $bytes = file_get_contents( $source ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local uploads file.
         } else {
-            $args = array( 'timeout' => 15 );
+            // limit_response_size caps the download at 10 MB before the body is buffered in memory.
+            $args = array(
+                'timeout'             => 15,
+                'limit_response_size' => 10 * 1024 * 1024,
+            );
             if ( wp_parse_url( $source, PHP_URL_HOST ) === wp_parse_url( home_url(), PHP_URL_HOST ) ) {
                 // A request to this very site (dev sites use self-signed certificates): verify the
                 // certificate the way WordPress core does for its own loopback requests.
@@ -209,9 +213,23 @@ class Ilove_Img_Wm_Overlay {
             }
 
             $response = wp_remote_get( $source, $args );
-            $bytes    = is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response )
-                ? false
-                : wp_remote_retrieve_body( $response );
+            if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+                $bytes = false;
+            } else {
+                // Guard: reject unexpected Content-Type (attacker-controlled; cheap pre-filter only).
+                $allowed_types = array( 'image/jpeg', 'image/png', 'image/gif', 'image/webp' );
+                $content_type  = wp_remote_retrieve_header( $response, 'content-type' );
+                // Strip parameters (e.g. "image/jpeg; charset=…") for comparison.
+                $mime = strtolower( trim( explode( ';', (string) $content_type, 2 )[0] ) );
+                $body = wp_remote_retrieve_body( $response );
+                // Guard: authoritative validation against the payload — reject bytes whose file
+                // signature does not match a known image format.
+                if ( ! in_array( $mime, $allowed_types, true ) || ! $this->is_valid_image_signature( $body ) ) {
+                    $bytes = false;
+                } else {
+                    $bytes = $body;
+                }
+            }
         }
 
         if ( ! is_string( $bytes ) || '' === $bytes ) {
@@ -230,6 +248,34 @@ class Ilove_Img_Wm_Overlay {
         imagedestroy( $src );
 
         return $img;
+    }
+
+    /**
+     * Check whether the leading bytes of a buffer match a known image file signature.
+     *
+     * Content-Type headers are attacker-controlled and serve only as a cheap pre-filter;
+     * this method provides the authoritative validation against the untrusted payload itself.
+     *
+     * @param string $bytes The raw image bytes (may be a truncated download).
+     *
+     * @return bool True when the buffer starts with a JPEG, PNG, GIF, or WEBP signature.
+     *
+     * @since 3.0.0
+     */
+    private function is_valid_image_signature( string $bytes ): bool {
+        if ( str_starts_with( $bytes, "\xFF\xD8\xFF" ) ) {
+            return true; // JPEG: FF D8 FF.
+        }
+        if ( str_starts_with( $bytes, "\x89PNG\r\n\x1A\n" ) ) {
+            return true; // PNG: 89 50 4E 47 0D 0A 1A 0A.
+        }
+        if ( str_starts_with( $bytes, 'GIF87a' ) || str_starts_with( $bytes, 'GIF89a' ) ) {
+            return true; // GIF87a or GIF89a.
+        }
+        if ( strlen( $bytes ) >= 12 && str_starts_with( $bytes, 'RIFF' ) && substr( $bytes, 8, 4 ) === 'WEBP' ) {
+            return true; // WEBP: RIFF at 0-3, WEBP at 8-11.
+        }
+        return false;
     }
 
     /**
