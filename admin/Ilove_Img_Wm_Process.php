@@ -1,6 +1,7 @@
 <?php
 namespace Ilove_Img_Wm;
 
+use Iloveimg\Iloveimg;
 use Iloveimg\WatermarkImageTask;
 use Iloveimg\Exceptions\ExtendedException;
 use Iloveimg\Exceptions\UploadException;
@@ -85,6 +86,9 @@ class Ilove_Img_Wm_Process {
      * @return array|bool|\Exception An array with watermarking information or false if an error occurs.
      */
     public function watermark( $images_id ) {
+        // Set per-pipeline-entry so this plugin's branding wins regardless of which
+        // plugin's autoloader registered the shared Iloveimg\Iloveimg class first.
+        Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );
 
         global $wpdb;
 

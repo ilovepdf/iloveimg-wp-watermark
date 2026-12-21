@@ -77,11 +77,9 @@ use Ilove_Img_Wm\Ilove_Img_Wm_I18n;
 // Ilove_Img_Wm_Plugin::VERSION is the single source of truth.
 define( 'ILOVE_IMG_WM_API_CLIENT_VERSION', 'iloveimg-wp-watermark.' . Ilove_Img_Wm_Plugin::VERSION );
 
-// NOTE: we deliberately do NOT call Iloveimg::setClientVersion() here. The SDK processing pipeline
-// (start/upload/process/download) must keep the SDK-native "v" (Iloveimg::VERSION, e.g. php.1.2.0):
-// branding "v" on a task is accepted by start/upload/process (200) but then rejected at download
-// ("We can't serve the download"). The static Iloveimg class is shared with iloveimg-wp-compress,
-// so neither plugin may brand it.
+// setClientVersion() is called at the top of Ilove_Img_Wm_Process::watermark() so the
+// branded string is set immediately before each pipeline run. This guards against the
+// shared Iloveimg\Iloveimg class being overwritten by iloveimg-wp-compress in the same request.
 
 /**
  * Initialize admin settings
