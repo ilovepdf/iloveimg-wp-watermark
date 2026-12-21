@@ -1,4 +1,4 @@
-import { isDoneFragment } from '../common/rowStatus';
+import { isDoneFragment, isSkippedFragment } from '../common/rowStatus';
 
 /**
  * Maximum number of poll attempts before giving up on a single file.
@@ -113,7 +113,7 @@ export async function pollUntilSettled( id, nonce, pollAction ) {
  *  - When a slot frees (file settles), the next queued id is immediately dispatched into it.
  *  - Trigger path: empty body, hasPollDiv fragment, or fetch throw → route to pollUntilSettled.
  *  - Poll path: 202 or empty → keep polling; isDoneFragment → terminal success;
- *    hasPollDiv → re-queue with bounded retries (MAX_QUEUE_RETRIES); other non-empty → error.
+ *    isSkippedFragment (checked first) → skipped; hasPollDiv → re-queue with bounded retries (MAX_QUEUE_RETRIES); other non-empty → error.
  *
  * @param {object}   options
  * @param {string[]} options.ids          Attachment IDs to process.
@@ -123,7 +123,8 @@ export async function pollUntilSettled( id, nonce, pollAction ) {
  * @param {Function} options.onProgress   Called after each file settles: `({ done, total })`.
  * @param {Function} options.onFileDone   Called after each file settles: `(id, ok, html)`.
  * @param {Function} [options.onFileStart] Called before each trigger request: `(id)`.
- * @returns {Promise<{ succeeded: number, failed: number }>}
+ * @returns {Promise<{ succeeded: number, failed: number, skipped: number }>}
+ *   `skipped` counts images the server reported as already watermarked (not in succeeded/failed).
  */
 export function runQueue( { ids, action, pollAction, nonce, onProgress, onFileDone, onFileStart } ) {
 	// K: max concurrent in-flight slots. Align with server gate to minimise status-3 occurrences.
@@ -139,6 +140,7 @@ export function runQueue( { ids, action, pollAction, nonce, onProgress, onFileDo
 	var done      = 0;           // settled files (success + failure, not counting re-queues)
 	var succeeded = 0;
 	var failed    = 0;
+	var skipped   = 0;
 
 	return new Promise( function ( resolve ) {
 		var inFlight = 0;
@@ -154,7 +156,7 @@ export function runQueue( { ids, action, pollAction, nonce, onProgress, onFileDo
 				void processId( id ); // intentional fire-and-forget; completion tracked via inFlight counter
 			}
 			if ( inFlight === 0 && queue.length === 0 ) {
-				resolve( { succeeded: succeeded, failed: failed } );
+				resolve( { succeeded: succeeded, failed: failed, skipped: skipped } );
 			}
 		}
 
@@ -195,7 +197,14 @@ export function runQueue( { ids, action, pollAction, nonce, onProgress, onFileDo
 
 			// --- Classify the settled result and update pool accounting ---
 
-			if ( isDoneFragment( settledHtml ) ) {
+			if ( isSkippedFragment( settledHtml ) ) {
+				// Server skipped an already-watermarked image. Checked before isDoneFragment()
+				// because a skip response also contains the done fragment.
+				skipped++;
+				done++;
+				onFileDone( id, true, settledHtml );
+				onProgress( { done: done, total: total } );
+			} else if ( isDoneFragment( settledHtml ) ) {
 				// Terminal success.
 				succeeded++;
 				done++;

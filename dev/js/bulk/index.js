@@ -38,18 +38,39 @@ export function initBulkWatermarkQueue( config ) {
 			return; // Not our action — let WP handle it normally.
 		}
 
-		var ids = Array.prototype.slice.call(
+		var checked = Array.prototype.slice.call(
 			form.querySelectorAll( 'input[name="' + checkboxName + '"]:checked' )
-		).map( function ( cb ) {
-			return cb.value;
-		} );
+		);
 
 		// No items selected — let WP's native "no items selected" flow proceed.
-		if ( ids.length === 0 ) {
+		if ( checked.length === 0 ) {
 			return;
 		}
 
 		event.preventDefault();
+
+		// Pre-filter rows that already show watermarked sizes or a disabled watermark
+		// button (done / in flight). Rows with neither (ineligible, non-image) are still
+		// sent; the server is authoritative.
+		var ids = [];
+		var preSkipped = 0;
+		checked.forEach( function ( cb ) {
+			var row = cb.closest( 'tr' );
+			if ( row && row.querySelector( 'a.iloveimg_sizes_watermarked, button.iloveimg-watermark[disabled]' ) ) {
+				preSkipped++;
+			} else {
+				ids.push( cb.value );
+			}
+		} );
+
+		// Everything selected was already watermarked or being processed.
+		if ( ids.length === 0 ) {
+			showAdminNotice(
+				__( 'No images to watermark: the selected images are already watermarked or being processed.', 'iloveimg-watermark' ),
+				'info'
+			);
+			return;
+		}
 
 		var nonce = ( window.iloveimgWatermark && iloveimgWatermark.nonce ) ? iloveimgWatermark.nonce : '';
 
@@ -132,22 +153,42 @@ export function initBulkWatermarkQueue( config ) {
 
 			var succeeded = result.succeeded;
 			var failed    = result.failed;
+			var skippedTotal = preSkipped + result.skipped;
 			var noticeType;
 			var noticeMsg;
 
-			if ( failed === 0 ) {
-				noticeType = 'success';
-				/* translators: %d: number of images watermarked successfully */
+			if ( skippedTotal === 0 ) {
+				if ( failed === 0 ) {
+					noticeType = 'success';
+					/* translators: %d: number of images watermarked successfully */
+					noticeMsg = sprintf(
+						__( '%d image(s) watermarked successfully.', 'iloveimg-watermark' ),
+						succeeded
+					);
+				} else {
+					noticeType = 'warning';
+					/* translators: %1$d: number of images watermarked successfully, %2$d: number of images that failed */
+					noticeMsg = sprintf(
+						__( '%1$d watermarked, %2$d failed.', 'iloveimg-watermark' ),
+						succeeded,
+						failed
+					);
+				}
+			} else if ( failed === 0 ) {
+				noticeType = succeeded === 0 ? 'info' : 'success';
+				/* translators: %1$d: number of images watermarked successfully, %2$d: number of images skipped because they were already watermarked */
 				noticeMsg = sprintf(
-					__( '%d image(s) watermarked successfully.', 'iloveimg-watermark' ),
-					succeeded
+					__( '%1$d watermarked, %2$d skipped.', 'iloveimg-watermark' ),
+					succeeded,
+					skippedTotal
 				);
 			} else {
 				noticeType = 'warning';
-				/* translators: %1$d: number of images watermarked successfully, %2$d: number of images that failed */
+				/* translators: %1$d: number of images watermarked successfully, %2$d: number of images skipped because they were already watermarked, %3$d: number of images that failed */
 				noticeMsg = sprintf(
-					__( '%1$d watermarked, %2$d failed.', 'iloveimg-watermark' ),
+					__( '%1$d watermarked, %2$d skipped, %3$d failed.', 'iloveimg-watermark' ),
 					succeeded,
+					skippedTotal,
 					failed
 				);
 			}

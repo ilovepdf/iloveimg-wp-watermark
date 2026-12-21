@@ -27,6 +27,8 @@
   Font binary files are added separately; see `admin/fonts/README.md`.
 
 ### Fixed
+- **The bulk watermark action no longer re-watermarks already-watermarked images**; skipped images
+  are now reported in the bulk summary notice.
 - **Images now refresh right after a watermark or Restore (IA209875-1562)**: image URLs shown in
   wp-admin carry an `iloveimg_v=<mtime>-<size>` parameter (derived from the file's modification time and
   size), so browsers load the new file instead of a stale cached copy, and the row thumbnail updates in place after an AJAX watermark.

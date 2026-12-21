@@ -15,6 +15,11 @@
  * `data-iloveimg-wm-image-urls` attribute is a JSON map of
  * `{ "<url without ?#>": "<url>?iloveimg_v=<mtime>-<size>" }`. applyFragment() uses it
  * to cache-bust the row's thumbnails (see refreshRowImages()).
+ *
+ * CONTRACT: when the server skips an already-watermarked image it appends a hidden
+ * `<span class="iloveimg-skipped" hidden></span>` AFTER the normal done fragment, so a skip
+ * response is also a done fragment. isSkippedFragment() must be checked BEFORE
+ * isDoneFragment(). Never rename the class on one side only.
  */
 
 /**
@@ -28,6 +33,17 @@
  */
 export function isDoneFragment( html ) {
     return typeof html === 'string' && html.indexOf( 'iloveimg_sizes_watermarked' ) !== -1;
+}
+
+/**
+ * Detect whether an HTML fragment is a server "skipped" response (image was already
+ * watermarked). Keys off the hidden `.iloveimg-skipped` marker.
+ *
+ * @param {string} data
+ * @returns {boolean}
+ */
+export function isSkippedFragment( data ) {
+    return typeof data === 'string' && data.indexOf( 'iloveimg-skipped' ) !== -1;
 }
 
 /**

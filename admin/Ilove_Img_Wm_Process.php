@@ -80,9 +80,14 @@ class Ilove_Img_Wm_Process {
      * This function takes an image's ID, applies a watermark to it in different sizes, and updates the image's metadata with watermarking status and information.
      * It considers watermarking options and settings from the plugin's configuration.
      *
+     * An image that already has at least one watermarked size is not processed again: the result is
+     * `array( 'error' => false, 'skipped' => true, 'images' => <current iloveimg_watermark meta> )` and nothing is written.
+     * An image whose job is in flight (status 1, started within ILOVE_IMG_WM_PROCESS_TIMEOUT) returns an error result
+     * and nothing is written, so the caller attaches to the running job instead of starting a second one.
+     *
      * @param int $images_id The ID of the image to watermark.
      *
-     * @return array|bool|\Exception An array with watermarking information or false if an error occurs.
+     * @return array|bool|\Exception An array with watermarking information (with `skipped` => true when the image was already watermarked) or false if an error occurs.
      */
     public function watermark( $images_id ) {
 
@@ -101,6 +106,23 @@ class Ilove_Img_Wm_Process {
                         __( 'File %d is not a valid image.', 'iloveimg-watermark' ),
                         $images_id
                     ),
+                );
+            }
+
+            // Already watermarked: nothing to do. Placed before every status write below so a skip has no side effects.
+            if ( Ilove_Img_Wm_Resources::get_sizes_watermarked( $images_id ) > 0 ) {
+                return array(
+                    'error'   => false,
+                    'skipped' => true,
+                    'images'  => get_post_meta( $images_id, 'iloveimg_watermark', true ),
+                );
+            }
+
+            // A job for this image is already running: do not start a second one, and do not touch its status.
+            if ( $this->is_job_in_flight( (int) $images_id ) ) {
+                return array(
+                    'error'     => true,
+                    'error_msg' => __( 'This image is already being processed.', 'iloveimg-watermark' ),
                 );
             }
 
@@ -256,6 +278,29 @@ class Ilove_Img_Wm_Process {
                 'error_msg' => $this->get_error_message( $e ),
             );
         }
+    }
+
+    /**
+     * Whether a watermark job for this image is currently running.
+     *
+     * True only for status 1 with a start timestamp younger than ILOVE_IMG_WM_PROCESS_TIMEOUT (the same
+     * freshness rule as release_stalled_processes()). Status 3 (deferred, no worker) is not in flight.
+     * Read-only: unlike Ilove_Img_Wm_Resources::reset_if_stale() it never resets a stale row.
+     *
+     * @param int $images_id The ID of the image.
+     *
+     * @return bool True when a fresh job is running for the image.
+     *
+     * @since 3.0.0
+     */
+    private function is_job_in_flight( int $images_id ): bool {
+        if ( 1 !== (int) get_post_meta( $images_id, 'iloveimg_status_watermark', true ) ) {
+            return false;
+        }
+
+        $started = (int) get_post_meta( $images_id, 'iloveimg_watermark_started', true );
+
+        return 0 < $started && ( time() - $started ) < ILOVE_IMG_WM_PROCESS_TIMEOUT;
     }
 
     /**

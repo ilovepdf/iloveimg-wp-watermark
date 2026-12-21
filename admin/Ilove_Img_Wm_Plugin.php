@@ -297,6 +297,11 @@ class Ilove_Img_Wm_Plugin {
 
         if ( ! $images['error'] ) {
             Ilove_Img_Wm_Resources::render_watermark_done_fragment( $attachment_id );
+
+            if ( ! empty( $images['skipped'] ) ) {
+                // Contract shared with the bulk client (and iloveimg-wp-compress): the image was already watermarked, nothing ran.
+                echo '<span class="iloveimg-skipped" hidden></span>';
+            }
         } else {
             $current_status = (int) get_post_meta( $attachment_id, 'iloveimg_status_watermark', true );
             if ( 1 === $current_status || 3 === $current_status ) {
