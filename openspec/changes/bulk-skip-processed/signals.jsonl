@@ -1,0 +1,7 @@
+{"kind":"error","category":"tooling","code":"wp-cli-unavailable","severity":null,"task":"3.3","round":null,"ref":"apply-progress.md#t3.3"}
+{"kind":"observation","category":"tooling","code":"phpcs-scans-claude-dir","severity":null,"task":"3.3","round":null,"ref":"apply-progress.md#t3.3"}
+{"kind":"finding","category":"review-gap","code":"server-guard-scenarios-untested","severity":"HIGH","task":null,"round":1,"ref":"verify-report.md#R1-SC1"}
+{"kind":"finding","category":"test-gate","code":"wp-cli-probe-not-run","severity":"HIGH","task":null,"round":1,"ref":"verify-report.md#R1-TST1"}
+{"kind":"finding","category":"test-gate","code":"test-build-lint","severity":null,"task":null,"round":null,"ref":"verify-report.md#test-build-lint"}
+{"kind":"observation","category":"review-gap","code":"queued-retry-partial-coverage","severity":"MEDIUM","task":null,"round":1,"ref":"verify-report.md#R1-SC2"}
+{"kind":"observation","category":"scope","code":"in-flight-error-undocumented","severity":"MEDIUM","task":null,"round":1,"ref":"verify-report.md#R1-CR1"}

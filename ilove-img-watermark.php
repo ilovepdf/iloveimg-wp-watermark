@@ -60,6 +60,7 @@ define( 'ILOVE_IMG_WM_USER_URL', 'https://api.ilovepdf.com/v1/user' );
 define( 'ILOVE_IMG_WM_NUM_MAX_FILES', 3 );
 define( 'ILOVE_IMG_WM_PROCESS_TIMEOUT', 300 );
 define( 'ILOVE_IMG_WM_COMPRESS_DB_VERSION', '1.0' );
+define( 'ILOVE_IMG_WM_BACKUP_SCHEMA', 2 );
 define( 'ILOVE_IMG_WM_UPLOAD_FOLDER', $ilove_img_wm_upload_path['basedir'] );
 define( 'ILOVE_IMG_WM_BACKUP_FOLDER', $ilove_img_wm_upload_path['basedir'] . '/iloveimg-backup/' );
 define( 'ILOVE_IMG_WM_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
