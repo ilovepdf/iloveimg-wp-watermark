@@ -20,6 +20,28 @@ $ilove_img_wm_list_table->prepare_items();
     </div>
 
     <div class="wrap">
+        <?php // phpcs:disable WordPress.Security.NonceVerification.Recommended ?>
+        <?php if ( isset( $_GET['deleted'] ) && intval( $_GET['deleted'] ) > 0 ) : ?>
+            <div class="notice notice-success is-dismissible">
+                <p>
+                    <?php
+                    /* translators: %s: number of images deleted */
+                    echo esc_html( sprintf( _n( '%s image deleted.', '%s images deleted.', intval( $_GET['deleted'] ), 'iloveimg-watermark' ), intval( $_GET['deleted'] ) ) );
+                    ?>
+                </p>
+            </div>
+        <?php endif; ?>
+        <?php if ( isset( $_GET['delete_failed'] ) && intval( $_GET['delete_failed'] ) > 0 ) : ?>
+            <div class="notice notice-error is-dismissible">
+                <p>
+                    <?php
+                    /* translators: %s: number of images that could not be deleted */
+                    echo esc_html( sprintf( _n( '%s image could not be deleted.', '%s images could not be deleted.', intval( $_GET['delete_failed'] ), 'iloveimg-watermark' ), intval( $_GET['delete_failed'] ) ) );
+                    ?>
+                </p>
+            </div>
+        <?php endif; ?>
+        <?php // phpcs:enable WordPress.Security.NonceVerification.Recommended ?>
         <form id="images-filter" method="get">
             <input type="hidden" name="page" value="iloveimg-media-watermark-page" />
             <?php wp_nonce_field( 'iloveimg_wm_bulk_watermark_action', 'iloveimg_wm_bulk_nonce' ); ?>
