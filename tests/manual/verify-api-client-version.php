@@ -1,13 +1,16 @@
 <?php
 /**
  * Manual check: the plugin version "v" (ILOVE_IMG_WM_API_CLIENT_VERSION, e.g.
- * "iloveimg-wp-watermark.3.0.0") must be sent ONLY where the iLoveIMG API accepts it.
+ * "iloveimg-wp-watermark.3.0.0") is sent as a URL query param (?v=<branded>) on EVERY step of
+ * the SDK processing pipeline (start/upload/process/download), and the API accepts it through
+ * download with no "We can't serve the download" error.
  *
- * The API accepts a custom "v" on the register / login / account requests, but NOT on the
- * SDK processing pipeline: branding "v" on a task is accepted by start/upload/process (200)
- * and then rejected at download ("We can't serve the download"). So the processing pipeline
- * must use the SDK-native "v" (Iloveimg::VERSION, e.g. "php.1.2.0"). The static Iloveimg class
- * is shared with iloveimg-wp-compress, so neither plugin may brand it.
+ * Branding is applied at pipeline entry — as the first statement inside watermark() — NOT at
+ * bootstrap. The static Iloveimg class is shared with iloveimg-wp-compress, so stamping at
+ * bootstrap would bleed into the sibling plugin's tasks. By stamping at pipeline entry and
+ * restoring afterwards, the branded "v" is active only during this plugin's own pipeline; at
+ * rest (before any pipeline runs) Iloveimg::getClientVersion() stays the SDK-native value and
+ * the sibling plugin is unaffected.
  *
  * Usage, from the WordPress root (e.g. Local's "Open site shell"), with the plugin active:
  *
@@ -16,10 +19,10 @@
  * SDK task check: makes a REAL round-trip to api.iloveimg.com. It runs a full watermark
  * lifecycle (start -> upload -> process -> download) on a generated PNG, watermarked with a
  * small image overlay (the API rejects type=text elements with DamagedFile, so the plugin and
- * this test use a type=image element), using the logged-in account's project keys, forcing the
- * SDK-native "v" for the whole task, and asserts the real download succeeds. This CONSUMES ONE
- * watermark task from the account's quota. Nothing is written to the Media Library: the sample
- * images are temp files read in memory via blob().
+ * this test use a type=image element), using the logged-in account's project keys, with the
+ * branded "v" stamped at pipeline entry (mirroring watermark()), and asserts the real download
+ * succeeds. This CONSUMES ONE watermark task from the account's quota. Nothing is written to
+ * the Media Library: the sample images are temp files read in memory via blob().
  *
  * Register, login, admin notice and account view: a pre_http_request filter records the outgoing
  * request and aborts it before the plugin stores anything or redirects, so these do NOT hit the
@@ -182,11 +185,12 @@ function ilove_img_wm_verify_make_sample_png( $path ) {
  * Runs a REAL watermark task against api.iloveimg.com with the logged-in account's keys and
  * reports the "v" sent plus the outcome of each lifecycle phase. Consumes one task from quota.
  *
- * @return array{v: string|null, started: bool, uploaded: bool, processed: bool, downloaded: bool, error: string|null}
+ * @return array{v: string|null, download_v: string|null, started: bool, uploaded: bool, processed: bool, downloaded: bool, error: string|null}
  */
 function ilove_img_wm_verify_sdk_real_task() {
     $result = array(
         'v'          => null,
+        'download_v' => null,
         'started'    => false,
         'uploaded'   => false,
         'processed'  => false,
@@ -206,10 +210,11 @@ function ilove_img_wm_verify_sdk_real_task() {
     ilove_img_wm_verify_make_sample_png( $sample );
     ilove_img_wm_verify_make_sample_png( $overlay );
 
-    // The static Iloveimg class is shared with the sibling plugin: force the SDK-native "v" for the
-    // whole task (branding any step makes the API reject the download) and restore it afterwards.
-    $branded = Iloveimg::getClientVersion();
-    Iloveimg::setClientVersion( null );
+    // The static Iloveimg class is shared with the sibling plugin. Mirror what the plugin's
+    // watermark() does: stamp the branded "v" at pipeline entry and restore the previous value
+    // afterwards, so the sibling's tasks are unaffected.
+    $previous = Iloveimg::getClientVersion();
+    Iloveimg::setClientVersion( ILOVE_IMG_WM_API_CLIENT_VERSION );
 
     try {
         // The constructor starts the task (makeStart = true): this is the real "start" request.
@@ -241,10 +246,12 @@ function ilove_img_wm_verify_sdk_real_task() {
         // blob() performs the real download request and returns the bytes without writing to disk.
         $output               = $task->blob();
         $result['downloaded'] = is_string( $output ) && '' !== $output;
+        // Capture the version that was active at download time, confirming it was still branded.
+        $result['download_v'] = Iloveimg::getClientVersion();
     } catch ( Exception $e ) {
         $result['error'] = get_class( $e ) . ': ' . $e->getMessage();
     } finally {
-        Iloveimg::setClientVersion( $branded );
+        Iloveimg::setClientVersion( $previous );
         wp_delete_file( $sample );
         wp_delete_file( $overlay );
     }
@@ -271,11 +278,14 @@ if ( file_exists( $ilove_img_wm_plugin . '/README.txt' ) ) {
 
 $ilove_img_wm_results[] = ilove_img_wm_verify_check( 'ILOVE_IMG_WM_API_CLIENT_VERSION', ILOVE_IMG_WM_API_CLIENT_VERSION, $ilove_img_wm_expected );
 
-// 2. The shared static is NOT branded at rest: getClientVersion() falls back to the SDK-native value.
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Iloveimg::getClientVersion() (native, unbranded)', Iloveimg::getClientVersion(), Iloveimg::VERSION );
+// 2. The shared static is NOT branded at rest. Branding is applied at pipeline entry (inside
+// watermark()), not at bootstrap, to protect iloveimg-wp-compress from the branded value.
+// Before any pipeline runs, getClientVersion() must still return the SDK-native value.
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Iloveimg::getClientVersion() at rest (native — pipeline-entry stamping, shared static)', Iloveimg::getClientVersion(), Iloveimg::VERSION );
 
 // 3. SDK task against the REAL iLoveIMG API (consumes one watermark task from the account quota).
-// The whole processing pipeline must use the SDK-native "v" or the API refuses the download.
+// The branded "v" is stamped at pipeline entry and sent as a URL query param on all four steps
+// (start/upload/process/download); the API now accepts it through download.
 $ilove_img_wm_task = ilove_img_wm_verify_sdk_real_task();
 
 if ( null !== $ilove_img_wm_task['error'] ) {
@@ -291,10 +301,11 @@ ilove_img_wm_verify_out(
         $ilove_img_wm_task['downloaded'] ? 'OK' : 'FAIL'
     )
 );
-ilove_img_wm_verify_out( 'Task "v" used (native across the whole lifecycle): ' . var_export( $ilove_img_wm_task['v'], true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
+ilove_img_wm_verify_out( 'Task "v" used (branded as URL query param across start/upload/process/download): ' . var_export( $ilove_img_wm_task['v'], true ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export
 
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK task "v" is the SDK-native value', $ilove_img_wm_task['v'], Iloveimg::VERSION );
-$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Real task downloaded with native "v"', $ilove_img_wm_task['downloaded'], true );
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK task "v" is the branded value', $ilove_img_wm_task['v'], $ilove_img_wm_expected );
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'Real task downloaded with branded "v"', $ilove_img_wm_task['downloaded'], true );
+$ilove_img_wm_results[] = ilove_img_wm_verify_check( 'SDK task "v" at download is the branded value', $ilove_img_wm_task['download_v'], $ilove_img_wm_expected );
 
 // 4. Plugin requests to the user API. They require an administrator.
 $ilove_img_wm_admins = get_users(
@@ -381,6 +392,6 @@ if ( in_array( false, $ilove_img_wm_results, true ) ) {
     ilove_img_wm_verify_out( 'FAILED: some checks did not match the expected "v" split.', true );
 }
 
-ilove_img_wm_verify_out( 'SUCCESS: "v" is split correctly:' );
+ilove_img_wm_verify_out( 'SUCCESS: "v" is sent correctly across all requests:' );
 ilove_img_wm_verify_out( '  - register / login / account requests carry v=' . $ilove_img_wm_expected );
-ilove_img_wm_verify_out( '  - SDK processing tasks (start/upload/process/download) carry the SDK-native v=' . Iloveimg::VERSION );
+ilove_img_wm_verify_out( '  - SDK processing pipeline (start/upload/process/download) carries v=' . $ilove_img_wm_expected . ' as a URL query param, accepted through download' );
