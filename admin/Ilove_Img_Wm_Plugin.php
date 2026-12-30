@@ -232,7 +232,7 @@ class Ilove_Img_Wm_Plugin {
             wp_enqueue_script(
                 self::NAME . '_admin',
                 plugins_url( '/assets/js/main.min.js', __DIR__ ),
-                array( self::NAME . '_spectrum_admin', 'jquery', 'wp-i18n' ),
+                array( self::NAME . '_spectrum_admin', 'jquery', 'wp-i18n', 'common' ),
                 filemtime( plugin_dir_path( __DIR__ ) . 'assets/js/main.min.js' ),
                 true
             );

@@ -1,7 +1,7 @@
 import { watermarkImage, statusWatermark, watermarkAll } from './watermark';
 import { initClearBackup, initRestoreAllFiles, initRestoreFile } from './common/backup';
 import { initWatermarkPreview, initMediaLibrary } from './watermark/preview';
-import { initBulkWatermarkQueue } from './bulk';
+import { initBulkWatermarkQueue, initDeleteResultNotice } from './bulk';
 
 (function ($) {
     var adminpage = '';
@@ -44,6 +44,7 @@ import { initBulkWatermarkQueue } from './bulk';
 
             // Own-page bulk "Apply" queue.
             initBulkWatermarkQueue({ formId: 'images-filter', checkboxName: 'image[]' });
+            initDeleteResultNotice();
             break;
 
         case 'post-php':
