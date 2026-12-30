@@ -105,13 +105,18 @@ class Ilove_Img_Wm_Submenu {
 	}
 
 	/**
-	 * No-JS safety net for the bulk watermark form submission.
+	 * Handle the bulk actions submitted from the Overview file list.
+	 *
+	 * The `delete` action deletes the selected attachments and redirects back with the
+	 * real result. The `iloveimg_watermark` action is only a no-JS safety net.
 	 *
 	 * When JavaScript is present the form submit is preventDefault()-ed by the
 	 * bulk queue in bulk/index.js, so this handler never runs in the happy path.
 	 * It exists solely as a graceful fallback: if a no-JS GET of action
 	 * `iloveimg_watermark` reaches the server, verify the nonce and register a
 	 * single "JavaScript required" admin notice instead of silently reloading.
+	 *
+	 * Delete requests are processed server-side by handle_bulk_delete_action().
 	 *
 	 * Capability enforcement: this load hook is only registered for
 	 * `media_page_iloveimg-media-watermark-page`, whose add_media_page() cap is
@@ -138,13 +143,53 @@ class Ilove_Img_Wm_Submenu {
 		}
 
 		// Only handle our specific bulk action.
-		if ( 'iloveimg_watermark' !== $action ) {
+		if ( 'iloveimg_watermark' !== $action && 'delete' !== $action ) {
 			return;
+		}
+
+		// Verify we are on the correct page.
+		$page = isset( $_REQUEST['page'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['page'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Nonce verified above
+		if ( 'iloveimg-media-watermark-page' !== $page ) {
+			return;
+		}
+
+		if ( 'delete' === $action ) {
+			$this->handle_bulk_delete_action();
 		}
 
 		// A no-JS GET reached the server: register a "JavaScript required" info notice.
 		// JS-enabled browsers never reach this point (the submit is intercepted client-side).
 		add_action( 'admin_notices', array( $this, 'render_js_required_notice' ) );
+	}
+
+	/**
+	 * Delete the selected attachments and redirect back to the Overview with the real result.
+	 *
+	 * Uses wp_delete_attachment() without the force flag so the site's MEDIA_TRASH
+	 * setting is respected, like the native Media Library. Must only be called after
+	 * the nonce, capability and page checks in handle_bulk_watermark_action().
+	 */
+	private function handle_bulk_delete_action() {
+		$ids = isset( $_REQUEST['image'] ) ? array_unique( array_filter( array_map( 'absint', (array) wp_unslash( $_REQUEST['image'] ) ) ) ) : array(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified by the caller; values sanitized with absint.
+
+		$deleted = 0;
+		$failed  = 0;
+
+		foreach ( $ids as $id ) {
+			if ( 'attachment' === get_post_type( $id ) && current_user_can( 'delete_post', $id ) && wp_delete_attachment( $id ) ) {
+				++$deleted;
+			} else {
+				++$failed;
+			}
+		}
+
+		$args = array( 'deleted' => $deleted );
+		if ( $failed > 0 ) {
+			$args['delete_failed'] = $failed;
+		}
+
+		wp_safe_redirect( add_query_arg( $args, admin_url( 'upload.php?page=iloveimg-media-watermark-page' ) ) );
+		exit();
 	}
 
 	/**
