@@ -65,6 +65,10 @@ class Ilove_Img_Wm_Plugin {
         add_action( 'delete_attachment', array( $this, 'cleanup_on_delete' ) );
         // Hide the backup meta keys from custom-field edits (admin meta box, AJAX, REST).
         add_filter( 'is_protected_meta', array( $this, 'protect_backup_meta' ), 10, 2 );
+        // Cross-plugin coordination: registered in the constructor (not admin_init) so the
+        // listener is present in the compress worker's admin-ajax request and in WP-Cron.
+        add_action( 'iloveimg_auto_process_done', array( $this, 'maybe_handoff' ), 10, 3 );
+        add_action( 'iloveimg_wm_auto_retry', array( $this, 'run_auto_retry' ), 10, 2 );
     }
 
     /**
@@ -98,9 +102,9 @@ class Ilove_Img_Wm_Plugin {
 
         $this->register_image_version_filters();
 
-        if ( ! self::check_iloveimg_plugins_is_activated() ) {
-            add_action( 'admin_notices', array( $this, 'show_notices' ) );
-        }
+        // Always register show_notices: per-file processing notices and the C-warning
+        // must render even when the compress plugin is active.
+        add_action( 'admin_notices', array( $this, 'show_notices' ) );
 
         add_thickbox();
     }
@@ -522,8 +526,17 @@ class Ilove_Img_Wm_Plugin {
             // the full no-op guard at the top of this method) do not dispatch again.
             set_transient( 'iloveimg_wm_autodispatch_' . $attachment_id, 1, 120 );
 
-            wp_update_attachment_metadata( $attachment_id, $metadata );
-            $this->async_watermark( $attachment_id );
+            if ( $this->compress_will_run() ) {
+                // Suppress self-dispatch: compress will hand off via 'iloveimg_auto_process_done'
+                // after it reaches a terminal outcome. The scheduled retry is the safety net.
+                // Do NOT call wp_update_attachment_metadata here (design §Decision 4).
+                update_post_meta( $attachment_id, 'iloveimg_status_watermark', 3 );
+                update_post_meta( $attachment_id, 'iloveimg_watermark_started', time() );
+                self::schedule_auto_retry( (int) $attachment_id );
+            } else {
+                wp_update_attachment_metadata( $attachment_id, $metadata );
+                $this->async_watermark( $attachment_id );
+            }
         }
 
         return $metadata;
@@ -585,6 +598,30 @@ class Ilove_Img_Wm_Plugin {
      * This method is typically used to show notices in the WordPress dashboard and is called within the admin_init() method.
      */
     public function show_notices() {
+        $compress_active = self::check_iloveimg_plugins_is_activated();
+
+        // C-warning: both auto-processes are ON but the sibling plugin is too old to cooperate.
+        // Never disables any toggle — warn only (REQ-13).
+        if ( (int) Ilove_Img_Wm_Resources::is_auto_watermark() === 1
+            && $compress_active
+            && $this->is_sibling_auto_compress_on()
+            && ! defined( 'ILOVE_IMG_COMPRESS_HANDOFF_VERSION' )
+        ) {
+            ?>
+            <div class="notice notice-warning is-dismissible">
+                <p><strong>iLoveIMG</strong> - <?php esc_html_e( 'Auto-compress and auto-watermark are both enabled, but the plugins cannot coordinate because one is out of date. Update both plugins, or disable one auto-process, to avoid a transformation being skipped.', 'iloveimg-watermark' ); ?></p>
+            </div>
+            <?php
+        }
+
+        // Account / auth / credits notices: shown only when compress is not active so the two
+        // plugins do not both show duplicate login/credits warnings for the shared account.
+        if ( $compress_active ) {
+            // Per-file processing notices queued by the async worker (shown once, then cleared).
+            self::render_and_clear_notices();
+            return;
+        }
+
         if ( ! Ilove_Img_Wm_Resources::is_loggued() && get_current_screen()->parent_base !== 'iloveimg-admin-page' ) {
 			?>
             <div class="notice notice-warning is-dismissible">
@@ -662,6 +699,9 @@ class Ilove_Img_Wm_Plugin {
             </div>
             <?php
         }
+
+        // Per-file processing notices queued by the async worker (shown once, then cleared).
+        self::render_and_clear_notices();
     }
 
     /**
@@ -699,6 +739,197 @@ class Ilove_Img_Wm_Plugin {
             echo '</td></tr></table>';
             echo '</div>';
             echo '</div>';
+        }
+    }
+
+    /**
+     * Decide whether the compress plugin will auto-compress this upload cooperatively.
+     *
+     * All four conditions must hold; if any fails we fall back to self-dispatch (REQ-09).
+     *
+     * @return bool True when watermark should suppress self-dispatch and await the handoff.
+     */
+    private function compress_will_run(): bool {
+        // 1. Compress plugin must be active.
+        if ( ! self::check_iloveimg_plugins_is_activated() ) {
+            return false;
+        }
+        // 2. Compress auto-process option must be on (read shared option directly — no sibling class call).
+        if ( ! $this->is_sibling_auto_compress_on() ) {
+            return false;
+        }
+        // 3. Account must be logged in and watermark activated (reuse own helpers — same shared option).
+        if ( ! Ilove_Img_Wm_Resources::is_loggued() || (int) Ilove_Img_Wm_Resources::is_activated() !== 1 ) {
+            return false;
+        }
+        // 4. Compress plugin must expose the cooperation contract constant.
+        if ( ! defined( 'ILOVE_IMG_COMPRESS_HANDOFF_VERSION' ) ) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Whether the compress plugin has its auto-compress option enabled.
+     *
+     * Reads the shared iloveimg_options_compress WP option directly — never calls a compress class.
+     *
+     * @return bool
+     */
+    private function is_sibling_auto_compress_on(): bool {
+        $opts = json_decode( get_option( 'iloveimg_options_compress' ), true );
+        return is_array( $opts ) && isset( $opts['iloveimg_field_autocompress'] );
+    }
+
+    /**
+     * Listen for the cross-plugin completion action and dispatch the watermark worker.
+     *
+     * Registered in the constructor so it is present in the compress worker's admin-ajax
+     * request (REQ-11). $success is accepted but ignored for the gate: watermark runs on
+     * the compressed file when compress succeeded, or on the original when it failed (REQ-17).
+     *
+     * @param int|mixed    $id      Attachment ID.
+     * @param string|mixed $tool    The tool that completed ('compress' or 'watermark').
+     * @param bool|mixed   $success Whether the tool succeeded (ignored for dispatch decision).
+     *
+     * @return void
+     */
+    public function maybe_handoff( $id, $tool, $success ): void { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter.FoundAfterLastUsed
+        if ( 'compress' !== $tool ) {
+            return;
+        }
+        if ( (int) Ilove_Img_Wm_Resources::is_auto_watermark() !== 1 ) {
+            return;
+        }
+        if ( ! Ilove_Img_Wm_Resources::is_loggued() || (int) Ilove_Img_Wm_Resources::is_activated() !== 1 ) {
+            return;
+        }
+        $id = (int) $id;
+        // Already watermarked: idempotency guard (REQ-05/06).
+        if ( Ilove_Img_Wm_Resources::get_sizes_watermarked( $id ) > 0 ) {
+            return;
+        }
+        // Prove this came from an upload, not a manual/bulk compress, via the compress
+        // autodispatch transient (120 s window). Without this gate any manual compress
+        // would trigger auto-watermark, which is not the intended behaviour.
+        if ( ! get_transient( 'iloveimg_compress_autodispatch_' . $id ) ) {
+            return;
+        }
+        // Dispatch: set watermark transient (prevents double-dispatch) then fire worker.
+        set_transient( 'iloveimg_wm_autodispatch_' . $id, 1, 120 );
+        $this->async_watermark( $id );
+    }
+
+    /**
+     * Cron callback: re-dispatch the watermark worker for a deferred attachment.
+     *
+     * Short-circuits without spending a credit when the job is already done (REQ-05).
+     * Reschedules (bounded) when the job still needs running.
+     *
+     * @param int|mixed $id      Attachment ID.
+     * @param int|mixed $attempt The attempt number just run (1-based).
+     *
+     * @return void
+     */
+    public function run_auto_retry( $id, $attempt ): void {
+        $id      = (int) $id;
+        $attempt = (int) $attempt;
+
+        // Short-circuit: already done — no credit spent (REQ-05).
+        if ( 2 === (int) get_post_meta( $id, 'iloveimg_status_watermark', true ) ) {
+            return;
+        }
+        if ( Ilove_Img_Wm_Resources::get_sizes_watermarked( $id ) > 0 ) {
+            return;
+        }
+
+        // Re-dispatch the async worker.
+        set_transient( 'iloveimg_wm_autodispatch_' . $id, 1, 120 );
+        $this->async_watermark( $id );
+
+        // Reschedule bounded: schedule the NEXT attempt (REQ-12).
+        $next = $attempt + 1;
+        if ( $next <= ILOVE_IMG_WM_RETRY_MAX ) {
+            self::schedule_auto_retry( $id, $next );
+        }
+    }
+
+    /**
+     * Schedule a single bounded retry for a deferred watermark job.
+     *
+     * Guarded by wp_next_scheduled so duplicate schedules are impossible.
+     *
+     * @param int $id      Attachment ID.
+     * @param int $attempt Attempt number (1-based; 1 = first retry after the initial defer).
+     *
+     * @return void
+     */
+    public static function schedule_auto_retry( int $id, int $attempt = 1 ): void {
+        if ( $attempt > ILOVE_IMG_WM_RETRY_MAX ) {
+            return;
+        }
+        $hook = 'iloveimg_wm_auto_retry';
+        $args = array( $id, $attempt );
+        if ( wp_next_scheduled( $hook, $args ) ) {
+            return;
+        }
+        $delays = array(
+            1 => ILOVE_IMG_WM_RETRY_DELAY_1,
+            2 => ILOVE_IMG_WM_RETRY_DELAY_2,
+            3 => ILOVE_IMG_WM_RETRY_DELAY_3,
+        );
+        $delay  = isset( $delays[ $attempt ] ) ? $delays[ $attempt ] : ILOVE_IMG_WM_RETRY_DELAY_3;
+        wp_schedule_single_event( time() + $delay, $hook, $args );
+    }
+
+    /**
+     * Append a per-file notice to the site-wide transient queue.
+     *
+     * Written by the async worker (no current user) and surfaced on the next admin page load.
+     * Uses a site transient so the notice survives the async gap (REQ-20).
+     *
+     * @param string $message Plain-text message (will be escaped on render).
+     * @param string $type    'success' | 'error' | 'warning' | 'info'.
+     *
+     * @return void
+     */
+    public static function add_notice( string $message, string $type ): void {
+        $notices   = get_site_transient( 'iloveimg_wm_notices' );
+        $notices   = is_array( $notices ) ? $notices : array();
+        $notices[] = array(
+            'message' => $message,
+            'type'    => $type,
+        );
+        set_site_transient( 'iloveimg_wm_notices', $notices, ILOVE_IMG_WM_NOTICE_TTL );
+    }
+
+    /**
+     * Render all queued per-file notices and clear the transient (shown once).
+     *
+     * Called from show_notices() so notices appear on the next admin page load (REQ-18/20).
+     * Degrades gracefully when the transient is absent or empty (REQ-20).
+     *
+     * @return void
+     */
+    public static function render_and_clear_notices(): void {
+        $notices = get_site_transient( 'iloveimg_wm_notices' );
+        if ( ! is_array( $notices ) || empty( $notices ) ) {
+            return;
+        }
+        delete_site_transient( 'iloveimg_wm_notices' );
+        $allowed_types = array( 'success', 'error', 'warning', 'info' );
+        foreach ( $notices as $notice ) {
+            if ( ! is_array( $notice ) || empty( $notice['message'] ) || empty( $notice['type'] ) ) {
+                continue;
+            }
+            $type = in_array( $notice['type'], $allowed_types, true ) ? $notice['type'] : 'info';
+            printf(
+                // `inline` opts these out of WP core's common.js notice relocation (which otherwise moves them below the first .wrap h1/h2, e.g. the "Summary" heading); keeps them at the top of the page.
+                '<div class="ipdf-notice ilovepdf-base__layout-flex notice notice-%1$s is-dismissible inline"><figure class="ipdf-logo ilovepdf-base__layout-flex ilovepdf-base__layout-items--center"><img src="%2$s" alt="logo iloveimg" /></figure><p>%3$s</p></div>',
+                esc_attr( $type ),
+                esc_url( ILOVE_IMG_WM_PLUGIN_URL . 'assets/images/logo.svg' ),
+                esc_html( $notice['message'] )
+            );
         }
     }
 

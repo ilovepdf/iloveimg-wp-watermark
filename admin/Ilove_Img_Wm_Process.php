@@ -162,6 +162,7 @@ class Ilove_Img_Wm_Process {
                 if ( 1 !== $current_status ) {
                     update_post_meta( $images_id, 'iloveimg_status_watermark', 3 );
                     update_post_meta( $images_id, 'iloveimg_watermark_started', time() );
+                    Ilove_Img_Wm_Plugin::schedule_auto_retry( (int) $images_id );
                 }
                 return array(
                     'error'     => true,
@@ -195,6 +196,12 @@ class Ilove_Img_Wm_Process {
                 if ( is_wp_error( $backup ) ) {
                     update_post_meta( $images_id, 'iloveimg_status_watermark', 0 );
                     delete_post_meta( $images_id, 'iloveimg_watermark_started' );
+
+                    do_action( 'iloveimg_auto_process_done', (int) $images_id, 'watermark', false );
+                    Ilove_Img_Wm_Plugin::add_notice(
+                        wp_basename( get_attached_file( $images_id ) ) . ': ' . $backup->get_error_message(),
+                        'error'
+                    );
 
                     return array(
                         'error'     => true,
@@ -246,6 +253,14 @@ class Ilove_Img_Wm_Process {
                 update_post_meta( $images_id, 'iloveimg_status_watermark', 2 ); // status watermarked
                 delete_post_meta( $images_id, 'iloveimg_watermark_started' );
 
+                // Fire the cross-plugin completion action (success) and queue a per-file notice.
+                // The iloveimg_compress meta is intentionally left untouched (REQ-03).
+                do_action( 'iloveimg_auto_process_done', (int) $images_id, 'watermark', true );
+                Ilove_Img_Wm_Plugin::add_notice(
+                    __( 'Image watermarked successfully.', 'iloveimg-watermark' ),
+                    'success'
+                );
+
                 return array(
                     'error'  => false,
                     'images' => $images,
@@ -263,6 +278,7 @@ class Ilove_Img_Wm_Process {
                 if ( 1 !== $current_status ) {
                     update_post_meta( $images_id, 'iloveimg_status_watermark', 3 ); // status queue
                     update_post_meta( $images_id, 'iloveimg_watermark_started', time() );
+                    Ilove_Img_Wm_Plugin::schedule_auto_retry( (int) $images_id );
                 }
 
                 return array(
@@ -277,9 +293,19 @@ class Ilove_Img_Wm_Process {
             // REQ-D1: Release the queue lock on any failure path so the gate is never permanently locked.
             $this->release_queue_lock();
 
+            $error_msg = $this->get_error_message( $e );
+
+            // Fire the cross-plugin completion action (failure) and capture the previously-discarded
+            // error reason into a per-file notice (REQ-17/REQ-19).
+            do_action( 'iloveimg_auto_process_done', (int) $images_id, 'watermark', false );
+            Ilove_Img_Wm_Plugin::add_notice(
+                wp_basename( get_attached_file( $images_id ) ) . ': ' . $error_msg,
+                'error'
+            );
+
             return array(
                 'error'     => true,
-                'error_msg' => $this->get_error_message( $e ),
+                'error_msg' => $error_msg,
             );
         }
     }
@@ -506,7 +532,7 @@ class Ilove_Img_Wm_Process {
             $has_valid_scheme = in_array( wp_parse_url( $image_url, PHP_URL_SCHEME ), array( 'http', 'https' ), true );
 
             if ( '' === $image_url || ! filter_var( $image_url, FILTER_VALIDATE_URL ) || ! $has_valid_scheme ) {
-                throw new \RuntimeException( esc_html__( 'Select a valid watermark image in the plugin settings.', 'iloveimg-watermark' ) );
+                throw new \RuntimeException( __( 'Select a valid watermark image in the plugin settings.', 'iloveimg-watermark' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- escaped at the output layer by render_and_clear_notices().
             }
 
             // REQ-2: Upload as bytes when the URL resolves to a local file (fixes *.local).
@@ -606,7 +632,7 @@ class Ilove_Img_Wm_Process {
             return $my_task->addFileFromUrl( $image_url );
         } catch ( UploadException $e ) {
             error_log( 'iLoveIMG watermark: the API could not download the watermark image URL (' . $image_url . '): ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-            throw new \RuntimeException( esc_html__( 'The watermark image could not be read from this site, and the iLoveIMG API cannot download it from its URL (the site may not be publicly reachable). Select the watermark image again in the plugin settings.', 'iloveimg-watermark' ), 0, $e ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- $e is the previous exception object, not output.
+            throw new \RuntimeException( __( 'The watermark image could not be read from this site, and the iLoveIMG API cannot download it from its URL (the site may not be publicly reachable). Select the watermark image again in the plugin settings.', 'iloveimg-watermark' ), 0, $e ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- $e is the previous exception object, not output.
         }
     }
 
