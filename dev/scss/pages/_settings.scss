@@ -388,6 +388,21 @@ body {
 								font-style: italic;
 							}
 						}
+
+						#iloveimg-backup-folder-size {
+							display: block;
+							margin-bottom: 8px;
+							font-style: italic;
+						}
+
+						#iloveimg_restore_all,
+						#iloveimg_clear_backup {
+							vertical-align: middle;
+						}
+
+						.iloveimg-backup-spinner {
+							vertical-align: middle;
+						}
 					}
 
 					.iloveimg_settings__options__field {

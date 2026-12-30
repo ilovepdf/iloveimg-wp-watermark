@@ -339,9 +339,10 @@ class Ilove_Img_Wm_Plugin {
         $cursor     = isset( $_POST['cursor'] ) ? absint( $_POST['cursor'] ) : 0;
 
         // One extra ID tells whether more images remain after this batch.
-        $ids      = Ilove_Img_Wm_Backup::get_restorable_ids( $cursor, $batch_size + 1 );
-        $restored = 0;
-        $failed   = array();
+        $ids            = Ilove_Img_Wm_Backup::get_restorable_ids( $cursor, $batch_size + 1 );
+        $restored       = 0;
+        $restored_files = array();
+        $failed         = array();
 
         foreach ( array_slice( $ids, 0, $batch_size ) as $attachment_id ) {
             $result = Ilove_Img_Wm_Backup::restore( $attachment_id );
@@ -349,10 +350,15 @@ class Ilove_Img_Wm_Plugin {
             if ( is_wp_error( $result ) ) {
                 $failed[] = array(
                     'id'      => $attachment_id,
+                    'name'    => $this->get_attachment_display_name( $attachment_id ),
                     'message' => $result->get_error_message(),
                 );
             } else {
                 ++$restored;
+                $restored_files[] = array(
+                    'id'   => $attachment_id,
+                    'name' => $this->get_attachment_display_name( $attachment_id ),
+                );
             }
 
             $cursor = $attachment_id;
@@ -360,12 +366,31 @@ class Ilove_Img_Wm_Plugin {
 
         wp_send_json_success(
             array(
-                'done'     => count( $ids ) <= $batch_size,
-                'cursor'   => $cursor,
-                'restored' => $restored,
-                'failed'   => $failed,
+                'done'           => count( $ids ) <= $batch_size,
+                'cursor'         => $cursor,
+                'restored'       => $restored,
+                'restored_files' => $restored_files,
+                'failed'         => $failed,
             )
         );
+    }
+
+    /**
+     * Resolve a human-readable display name for an attachment.
+     *
+     * Returns the file basename from the attachment path, falling back to the post title,
+     * then to "#<id>" if neither is available. Never returns a full filesystem path.
+     *
+     * @param int $attachment_id Attachment post ID.
+     * @return string Display name (basename only, never a full path).
+     */
+    private function get_attachment_display_name( int $attachment_id ): string {
+        $path = get_attached_file( $attachment_id );
+        if ( $path ) {
+            return wp_basename( $path );
+        }
+        $title = get_the_title( $attachment_id );
+        return $title ? $title : ( '#' . $attachment_id );
     }
 
     /**
