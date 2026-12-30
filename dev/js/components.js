@@ -3,25 +3,48 @@ import { _x } from '@wordpress/i18n';
 /**
  * Create the component for the dialog box.
  *
+ * Uses DOM APIs (textContent) so no translated or dynamic string is ever
+ * parsed as HTML — consistent with how showAdminNotice builds nodes.
+ *
  * @param {string} content content of the dialog box.
  * @param {string} title title of the dialog box.
  * @param {string} buttonActionText text for the action button.
- * @returns {string} HTML component of the dialog box.
+ * @returns {HTMLDialogElement} dialog DOM element ready to append and open.
  */
 export const createDialogComponent = (content, title, buttonActionText) => {
-    const dialogComponent = `<dialog id="iloveimg-watermark-restore-dialog" class="iloveimg-restore-dialog"><h2 class="iloveimg-title-dialog">${title}</h2>
-                <p class="iloveimg-content-dialog">${content}</p>
-                <div class="iloveimg-btn-groups">
-                    <button id="iloveimg-watermark-dialog-aceptted" class="button-primary">${buttonActionText}</button>
-                    <button id="iloveimg-watermark-dialog-close" class="button-secondary">${_x(
-        'Cancel',
-        'button dialog box',
-        'iloveimg-watermark'
-    )}</button>
-                </div>
-            </dialog>`;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'iloveimg-watermark-restore-dialog';
+    dialog.className = 'iloveimg-restore-dialog';
 
-    return dialogComponent;
+    const h2 = document.createElement('h2');
+    h2.className = 'iloveimg-title-dialog';
+    h2.textContent = title;
+
+    const p = document.createElement('p');
+    p.className = 'iloveimg-content-dialog';
+    p.textContent = content;
+
+    const btnGroup = document.createElement('div');
+    btnGroup.className = 'iloveimg-btn-groups';
+
+    const btnAccept = document.createElement('button');
+    btnAccept.id = 'iloveimg-watermark-dialog-aceptted';
+    btnAccept.className = 'button-primary';
+    btnAccept.textContent = buttonActionText;
+
+    const btnClose = document.createElement('button');
+    btnClose.id = 'iloveimg-watermark-dialog-close';
+    btnClose.className = 'button-secondary';
+    btnClose.textContent = _x('Cancel', 'button dialog box', 'iloveimg-watermark');
+
+    btnGroup.appendChild(btnAccept);
+    btnGroup.appendChild(btnClose);
+
+    dialog.appendChild(h2);
+    dialog.appendChild(p);
+    dialog.appendChild(btnGroup);
+
+    return dialog;
 };
 
 /**
