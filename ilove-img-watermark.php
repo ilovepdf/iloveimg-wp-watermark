@@ -66,6 +66,19 @@ define( 'ILOVE_IMG_WM_BACKUP_FOLDER', $ilove_img_wm_upload_path['basedir'] . '/i
 define( 'ILOVE_IMG_WM_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'ILOVE_IMG_WM_FONTS_DIR', plugin_dir_path( __FILE__ ) . 'admin/fonts/' );
 
+// Cross-plugin coordination: integer version of the cooperation contract.
+// Both plugins check defined('ILOVE_IMG_*_HANDOFF_VERSION') before cooperating.
+define( 'ILOVE_IMG_WM_HANDOFF_VERSION', 1 );
+
+// Bounded retry schedule for status=3 watermark jobs (attempt 1-3).
+define( 'ILOVE_IMG_WM_RETRY_MAX', 3 );
+define( 'ILOVE_IMG_WM_RETRY_DELAY_1', 60 );   // seconds before attempt 1.
+define( 'ILOVE_IMG_WM_RETRY_DELAY_2', 180 );  // seconds before attempt 2.
+define( 'ILOVE_IMG_WM_RETRY_DELAY_3', 300 );  // seconds before attempt 3.
+
+// TTL for the per-file processing notice transient (~15 min to outlast the async gap).
+define( 'ILOVE_IMG_WM_NOTICE_TTL', 900 );
+
 use Ilove_Img_Wm\Ilove_Img_Wm_Plugin;
 use Ilove_Img_Wm\Ilove_Img_Wm_Resources;
 use Ilove_Img_Wm\Ilove_Img_Wm_Serializer;
@@ -191,5 +204,13 @@ function ilove_img_wm_activate() {
     }
 }
 register_activation_hook( __FILE__, 'ilove_img_wm_activate' );
+
+/**
+ * Clean up scheduled cron events on deactivation.
+ */
+function ilove_img_wm_deactivate() {
+    wp_clear_scheduled_hook( 'iloveimg_wm_auto_retry' );
+}
+register_deactivation_hook( __FILE__, 'ilove_img_wm_deactivate' );
 
 new Ilove_Img_Wm_Plugin();
