@@ -178,6 +178,18 @@ class Ilove_Img_Wm_Backup {
     }
 
     /**
+     * Remove the "already processed" marker. For a job that set it and then ended without modifying any file.
+     *
+     * Only the marker is deleted: backups and backup records are never touched, so an existing backup is never replaced.
+     *
+     * @param int $id Attachment ID.
+     * @return void
+     */
+    public static function unmark_processed( int $id ): void {
+        delete_post_meta( $id, self::PROCESSED_META );
+    }
+
+    /**
      * Whether either plugin has modified the attachment since its last Restore.
      *
      * The result metas cover images processed before the marker existed.

@@ -27,6 +27,19 @@
   Font binary files are added separately; see `admin/fonts/README.md`.
 
 ### Fixed
+- **The per-image summary now matches the detail and reports skipped and failed sizes**: it reads
+  "Watermark applied to X of Y sizes" (X = sizes with the watermark applied, Y = sizes listed in the detail),
+  followed by the number of skipped and failed sizes. Each detail row shows its outcome and reason (not selected
+  in the settings, no file for that size, or the watermark service returned an error). Previously the count included
+  sizes the detail showed as "Not applied". Sizes recorded by previous versions as not applied now show as "Skipped",
+  and an image whose sizes were all recorded as not applied is no longer treated as already watermarked.
+- **A failing size no longer discards the others**: the remaining sizes are still processed and the failed one is
+  reported. When no size could be watermarked (all failed, or none has a file) the job ends with an error that
+  names the cause, the image is not marked as watermarked and can be processed again.
+- **Sizes WordPress did not generate (for example, images smaller than the size) are no longer watermarked onto the
+  full image**: they are reported as skipped instead of stamping the original again and inflating the count.
+- **Sizes that share one file are no longer watermarked twice**: when two sizes have the same dimensions (so the same
+  file), the file is watermarked once and the other size is reported as skipped ("same file as another size").
 - **The bulk watermark action no longer re-watermarks already-watermarked images**; skipped images
   are now reported in the bulk summary notice.
 - **Images now refresh right after a watermark or Restore (IA209875-1562)**: image URLs shown in

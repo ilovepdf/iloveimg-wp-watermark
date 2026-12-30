@@ -86,6 +86,13 @@ class Ilove_Img_Wm_Process {
      * An image whose job is in flight (status 1, started within ILOVE_IMG_WM_PROCESS_TIMEOUT) returns an error result
      * and nothing is written, so the caller attaches to the running job instead of starting a second one.
      *
+     * Every size (`full` plus the registered intermediate sizes) gets one outcome in the `iloveimg_watermark` meta:
+     * `array( 'watermarked' => 1|null, 'status' => applied|skipped|failed, 'reason' => ''|not_selected|file_missing|shared_file|api_error )`.
+     * Sizes that resolve to the same file are sent once; the others are skipped with the `shared_file` reason.
+     * A size that fails does not stop the others. When no size was applied (all failed or all skipped) the meta is not
+     * written, the status goes back to 0 (the image can be retried) and the result is an error whose `images` key holds
+     * the per-size outcomes.
+     *
      * @param int $images_id The ID of the image to watermark.
      *
      * @return array|bool|\Exception An array with watermarking information (with `skipped` => true when the image was already watermarked) or false if an error occurs.
@@ -99,6 +106,12 @@ class Ilove_Img_Wm_Process {
 
         $images         = array();
         $file_mime_type = get_post_mime_type( $images_id );
+
+        // Processed-marker rollback state. `$was_processed` stays true until this job sets the marker, so the error
+        // exits never remove a marker the job did not write. `$file_written` turns true right before any call that may
+        // write the image file.
+        $was_processed = true;
+        $file_written  = false;
 
         try {
 
@@ -202,19 +215,39 @@ class Ilove_Img_Wm_Process {
                     );
                 }
 
+                // Read before the job writes anything: is_processed() also looks at the result metas.
+                $was_processed = Ilove_Img_Wm_Backup::is_processed( (int) $images_id );
+
                 // Written whatever the backup toggle says, so a later backup never stores a processed file as the original.
                 Ilove_Img_Wm_Backup::mark_processed( (int) $images_id );
 
+                $failed_sizes    = array();
+                $first_message   = '';
+                $applied_count   = 0;
+                $processed_paths = array(); // Absolute path => name of the first size that used it.
+
                 foreach ( $_sizes as $_size ) {
+
+                    // Not selected in the settings: no filesystem or API work.
+                    if ( ! in_array( $_size, $_wm_sizes, true ) ) {
+                        $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_SKIPPED, Ilove_Img_Wm_Resources::SIZE_REASON_NOT_SELECTED );
+                        continue;
+                    }
 
                     $image = wp_get_attachment_image_src( $images_id, $_size );
 
                     // REQ-A2: Skip missing or invalid sizes without a fatal.
                     if ( ! is_array( $image ) || empty( $image[0] ) ) {
+                        $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_SKIPPED, Ilove_Img_Wm_Resources::SIZE_REASON_FILE_MISSING );
                         continue;
                     }
 
-                    $images[ $_size ] = array( 'watermarked' => null );
+                    // WordPress returns the full image URL (not an intermediate file) for a size it did not
+                    // generate. Watermarking it would stamp the original again under another size name.
+                    if ( 'full' !== $_size && empty( $image[3] ) ) {
+                        $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_SKIPPED, Ilove_Img_Wm_Resources::SIZE_REASON_FILE_MISSING );
+                        continue;
+                    }
 
                     // REQ-F2: Resolve the absolute filesystem path using wp_upload_dir(),
                     // which is reliable in async (admin-ajax) context unlike $_SERVER['DOCUMENT_ROOT'].
@@ -222,24 +255,59 @@ class Ilove_Img_Wm_Process {
 
                     // REQ-F1: Validate source file before sending to the API.
                     if ( ! $this->is_valid_source_file( $path_file ) ) {
+                        $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_SKIPPED, Ilove_Img_Wm_Resources::SIZE_REASON_FILE_MISSING );
                         continue;
                     }
 
-                    if ( in_array( $_size, $_wm_sizes, true ) ) {
-
-                        $my_task = new WatermarkImageTask( $this->proyect_public, $this->secret_key );
-                        $file    = $my_task->addFile( $path_file );
-
-                        if ( isset( $_wm_options['iloveimg_field_type'] ) ) {
-                            $element = $my_task->addElement( $this->get_element_params( $_wm_options, $my_task, $this->get_image_width( $path_file ) ) ); // @phpstan-ignore-line
-                        }
-
-                        $execute_task = $my_task->execute();
-                        $my_task->download( dirname( $path_file ) );
-                        $images[ $_size ]['watermarked'] = 1;
-                        do_action( 'ilove_img_wm_completed', $images_id );
-
+                    // Several sizes can resolve to the same file (identical dimensions). It is sent once, for the first
+                    // size that reaches it; the path is recorded before the call so a failure is not retried for an alias.
+                    if ( isset( $processed_paths[ $path_file ] ) ) {
+                        $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_SKIPPED, Ilove_Img_Wm_Resources::SIZE_REASON_SHARED_FILE );
+                        continue;
                     }
+                    $processed_paths[ $path_file ] = $_size;
+
+                    try {
+                        $this->apply_watermark_to_file( $path_file, $_wm_options, $file_written );
+                    } catch ( \Throwable $e ) {
+                        // The raw error goes to error_log only; the stored outcome and the UI get a generic reason.
+                        $message = $this->get_error_message( $e );
+                        if ( '' === $first_message ) {
+                            $first_message = $message;
+                        }
+                        $failed_sizes[]   = $_size;
+                        $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_FAILED, Ilove_Img_Wm_Resources::SIZE_REASON_API_ERROR );
+                        continue;
+                    }
+
+                    $images[ $_size ] = $this->build_size_entry( Ilove_Img_Wm_Resources::SIZE_STATUS_APPLIED );
+                    ++$applied_count;
+                    do_action( 'ilove_img_wm_completed', $images_id );
+                }
+
+                // Nothing was applied: the image was not modified, so it is not marked as watermarked and can be retried.
+                if ( 0 === $applied_count ) {
+                    // Roll back the marker before releasing the status: a narrow cross-plugin race remains (not solved).
+                    $this->rollback_processed_marker( (int) $images_id, $was_processed, $file_written );
+                    update_post_meta( $images_id, 'iloveimg_status_watermark', 0 );
+                    delete_post_meta( $images_id, 'iloveimg_watermark_started' );
+
+                    if ( $failed_sizes ) {
+                        $error_msg = sprintf(
+                            /* translators: 1: Comma-separated list of image sizes that failed, 2: Reason of the first failure */
+                            __( 'The watermark could not be applied. Failed sizes: %1$s. %2$s', 'iloveimg-watermark' ),
+                            implode( ', ', $failed_sizes ),
+                            $first_message
+                        );
+                    } else {
+                        $error_msg = __( 'The watermark was not applied: none of the sizes selected in the settings has a file for this image.', 'iloveimg-watermark' );
+                    }
+
+                    return array(
+                        'error'     => true,
+                        'error_msg' => $error_msg,
+                        'images'    => $images,
+                    );
                 }
 
                 update_post_meta( $images_id, 'iloveimg_watermark', $images );
@@ -271,6 +339,8 @@ class Ilove_Img_Wm_Process {
                 );
             }
         } catch ( \Throwable $e ) {
+            // Roll back the marker before releasing the status: a narrow cross-plugin race remains (not solved).
+            $this->rollback_processed_marker( (int) $images_id, $was_processed, $file_written );
             update_post_meta( $images_id, 'iloveimg_status_watermark', 0 );
             delete_post_meta( $images_id, 'iloveimg_watermark_started' );
 
@@ -282,6 +352,73 @@ class Ilove_Img_Wm_Process {
                 'error_msg' => $this->get_error_message( $e ),
             );
         }
+    }
+
+    /**
+     * Send one size file to the watermark service and overwrite it with the result.
+     *
+     * @param string $path_file    Absolute path of the (valid) source file.
+     * @param array  $wm_options   Decoded iloveimg_options_watermark option.
+     * @param bool   $file_written Set to true right before the download, the only call that writes the file.
+     *
+     * @return void
+     *
+     * @throws \Throwable When the task cannot be built, executed or downloaded; the caller records the size as failed.
+     *
+     * @since 3.0.0
+     */
+    private function apply_watermark_to_file( string $path_file, array $wm_options, bool &$file_written ): void {
+        $my_task = new WatermarkImageTask( $this->proyect_public, $this->secret_key );
+        $my_task->addFile( $path_file );
+
+        if ( isset( $wm_options['iloveimg_field_type'] ) ) {
+            $my_task->addElement( $this->get_element_params( $wm_options, $my_task, $this->get_image_width( $path_file ) ) ); // @phpstan-ignore-line
+        }
+
+        $my_task->execute();
+
+        $file_written = true;
+        $my_task->download( dirname( $path_file ) );
+    }
+
+    /**
+     * Remove the shared processed marker when this job set it and modified no file.
+     *
+     * The marker means "the attached file was modified". Leaving it after a job that changed nothing would stop a
+     * later successful job from backing up the original. Backups and backup records are never touched.
+     *
+     * @param int  $images_id     Attachment ID.
+     * @param bool $was_processed Whether the image was already processed before this job (true also when the job never set the marker).
+     * @param bool $file_written  Whether the job reached a call that may have written the image file.
+     *
+     * @return void
+     *
+     * @since 3.0.0
+     */
+    private function rollback_processed_marker( int $images_id, bool $was_processed, bool $file_written ): void {
+        if ( ! $was_processed && ! $file_written ) {
+            Ilove_Img_Wm_Backup::unmark_processed( $images_id );
+        }
+    }
+
+    /**
+     * Build the per-size entry stored in the iloveimg_watermark meta.
+     *
+     * `watermarked` is kept (1 when applied, null otherwise) so previous plugin versions read the same value.
+     *
+     * @param string $status One of the Ilove_Img_Wm_Resources::SIZE_STATUS_* values.
+     * @param string $reason One of the Ilove_Img_Wm_Resources::SIZE_REASON_* values, or '' when applied.
+     *
+     * @return array{watermarked: int|null, status: string, reason: string}
+     *
+     * @since 3.0.0
+     */
+    private function build_size_entry( string $status, string $reason = '' ): array {
+        return array(
+            'watermarked' => Ilove_Img_Wm_Resources::SIZE_STATUS_APPLIED === $status ? 1 : null,
+            'status'      => $status,
+            'reason'      => $reason,
+        );
     }
 
     /**
