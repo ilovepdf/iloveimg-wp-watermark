@@ -178,7 +178,7 @@ export function initBulkWatermarkQueue( config ) {
 				noticeType = succeeded === 0 ? 'info' : 'success';
 				/* translators: %1$d: number of images watermarked successfully, %2$d: number of images skipped because they were already watermarked */
 				noticeMsg = sprintf(
-					__( '%1$d watermarked, %2$d skipped.', 'iloveimg-watermark' ),
+					__( '%1$d watermarked, %2$d skipped (already watermarked).', 'iloveimg-watermark' ),
 					succeeded,
 					skippedTotal
 				);
@@ -186,7 +186,7 @@ export function initBulkWatermarkQueue( config ) {
 				noticeType = 'warning';
 				/* translators: %1$d: number of images watermarked successfully, %2$d: number of images skipped because they were already watermarked, %3$d: number of images that failed */
 				noticeMsg = sprintf(
-					__( '%1$d watermarked, %2$d skipped, %3$d failed.', 'iloveimg-watermark' ),
+					__( '%1$d watermarked, %2$d skipped (already watermarked), %3$d failed.', 'iloveimg-watermark' ),
 					succeeded,
 					skippedTotal,
 					failed
